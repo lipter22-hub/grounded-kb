@@ -1,6 +1,18 @@
 spring:
   application:
     name: grounded-kb
+  datasource:
+    url: ${DB_URL:jdbc:postgresql://localhost:5432/grounded_kb}
+    username: ${DB_USER:grounded}
+    password: ${DB_PASSWORD:grounded}
+    driver-class-name: org.postgresql.Driver
+  servlet:
+    multipart:
+      max-file-size: 20MB
+      max-request-size: 25MB
+  flyway:
+    enabled: true
+    locations: classpath:db/migration
 
 server:
   port: ${SERVER_PORT:8080}
@@ -14,3 +26,6 @@ management:
   endpoint:
     health:
       show-details: always
+
+app:
+  storage-dir: ${APP_STORAGE_DIR:./data/uploads}

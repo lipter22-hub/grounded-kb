@@ -15,7 +15,7 @@
 ## 当前进度
 
 - [x] Day 0：项目骨架、健康检查、PostgreSQL + pgvector 编排
-- [ ] Day 1：文档上传、元数据表结构
+- [x] Day 1：文档上传、元数据表结构
 - [ ] Day 2：文档解析与 Chunk
 - [ ] Day 3：Embedding 与向量索引
 - [ ] Day 4：向量 + BM25 混合召回
@@ -50,6 +50,18 @@ curl http://localhost:8080/health
 
 ```json
 {"status":"UP","service":"grounded-kb"}
+```
+
+上传文档（支持 `pdf` / `docx` / `txt` / `md`，单文件不超过 20MB）：
+
+```bash
+curl -F "file=@README.md" http://localhost:8080/api/documents
+```
+
+预期返回：
+
+```json
+{"code":200,"message":"success","data":{"id":1,"originalName":"README.md","status":"UPLOADED"}}
 ```
 
 ## 设计原则
