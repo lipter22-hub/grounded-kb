@@ -17,8 +17,8 @@ public class DocumentEntity {
     /** 原始文件名（已做路径穿越清洗）。 */
     private String originalName;
 
-    /** 落盘路径。 */
-    private String storedPath;
+    /** OSS 对象 key（形如 documents/<uuid>.<ext>），对应列 storage_key（V2 迁移）。 */
+    private String storageKey;
 
     /** 上传时的 MIME 类型，可能为空。 */
     private String contentType;
@@ -52,12 +52,12 @@ public class DocumentEntity {
         this.originalName = originalName;
     }
 
-    public String getStoredPath() {
-        return storedPath;
+    public String getStorageKey() {
+        return storageKey;
     }
 
-    public void setStoredPath(String storedPath) {
-        this.storedPath = storedPath;
+    public void setStorageKey(String storageKey) {
+        this.storageKey = storageKey;
     }
 
     public String getContentType() {

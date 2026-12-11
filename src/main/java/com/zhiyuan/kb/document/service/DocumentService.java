@@ -1,18 +1,14 @@
 package com.zhiyuan.kb.document.service;
 
 import com.zhiyuan.kb.common.exception.BusinessException;
+import com.zhiyuan.kb.storage.FileStorage;
 import com.zhiyuan.kb.document.dto.DocumentUploadResponse;
 import com.zhiyuan.kb.document.entity.DocumentEntity;
 import com.zhiyuan.kb.document.mapper.DocumentMapper;
 import java.io.IOException;
 import java.io.InputStream;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
 import java.util.Locale;
 import java.util.Set;
-import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
@@ -22,7 +18,7 @@ import org.springframework.util.unit.DataSize;
 import org.springframework.web.multipart.MultipartFile;
 
 /**
- * 文档上传服务：校验文件、落盘、写入 document 元数据。
+ * 文档上传服务：校验文件、写入 OSS、写入 document 元数据。
  *
  * <p>Day 1 只做“上传 + 元数据”，不解析文件、不切 Chunk、不写向量。</p>
  */
@@ -40,21 +36,21 @@ public class DocumentService {
     private static final int ORIGINAL_NAME_MAX_LENGTH = 255;
 
     private final DocumentMapper documentMapper;
-    private final Path storageDir;
+    private final FileStorage fileStorage;
     private final DataSize maxFileSize;
 
     /**
      * 构造上传服务。
      *
      * @param documentMapper 文档 Mapper
-     * @param storageDir     文件落盘目录
+     * @param fileStorage    文件存储（阿里云 OSS 实现）
      * @param maxFileSize    单文件大小上限
      */
     public DocumentService(DocumentMapper documentMapper,
-                           @Value("${app.storage-dir:./data/uploads}") String storageDir,
+                           FileStorage fileStorage,
                            @Value("${spring.servlet.multipart.max-file-size:20MB}") DataSize maxFileSize) {
         this.documentMapper = documentMapper;
-        this.storageDir = Paths.get(storageDir).toAbsolutePath().normalize();
+        this.fileStorage = fileStorage;
         this.maxFileSize = maxFileSize;
     }
 
@@ -80,41 +76,39 @@ public class DocumentService {
                     "不支持的文件类型，仅支持 pdf、docx、txt、md");
         }
 
-        Path storedPath = null;
-        try {
-            Files.createDirectories(storageDir);
-            storedPath = storageDir.resolve(UUID.randomUUID().toString());
-            try (InputStream inputStream = file.getInputStream()) {
-                Files.copy(inputStream, storedPath, StandardCopyOption.REPLACE_EXISTING);
-            }
+        String key = null;                          // 只有 store 成功后才非 null
+        try (InputStream in = file.getInputStream()) {
+            // ② 存 OSS，返回对象 key
+            key = fileStorage.store(in, originalName, file.getSize(), file.getContentType());
 
             DocumentEntity entity = new DocumentEntity();
             entity.setOriginalName(originalName);
-            entity.setStoredPath(storedPath.toString());
+            entity.setStorageKey(key);              // OSS 对象 key；数据库列 storage_key（V2 迁移）
             entity.setContentType(file.getContentType());
             entity.setSizeBytes(file.getSize());
             entity.setStatus(STATUS_UPLOADED);
             documentMapper.insert(entity);
 
-            log.info("文档上传成功 id={}, name={}, storedPath={}", entity.getId(), originalName, storedPath);
+            log.info("文档上传成功 id={}, name={}, key={}", entity.getId(), originalName, key);
             return new DocumentUploadResponse(entity.getId(), entity.getOriginalName(), entity.getStatus());
         } catch (IOException e) {
-            deleteQuietly(storedPath);
-            log.error("文档落盘失败 name={}, storedPath={}", originalName, storedPath, e);
-            throw new BusinessException(HttpStatus.INTERNAL_SERVER_ERROR, "文件保存失败，请稍后重试");
+            // 现在 IOException 只可能来自 file.getInputStream()
+            deleteQuietly(key);
+            throw new BusinessException(HttpStatus.INTERNAL_SERVER_ERROR, "文件读取失败，请稍后重试");
         } catch (RuntimeException e) {
-            // 元数据写入失败时清理已落盘文件，避免产生孤儿文件
-            deleteQuietly(storedPath);
+            // ③ 落 OSS 后、插库失败 → 删掉对象，避免孤儿文件
+            deleteQuietly(key);
             throw e;
         }
     }
 
-    /**
-     * 清洗文件名：去掉路径部分与控制字符，并限制长度，防止路径穿越与超长入库失败。
-     *
-     * @param originalFilename 客户端提交的原始文件名
-     * @return 可安全入库的文件名
-     */
+    private void deleteQuietly(String key) {
+        if (key == null) return;
+        try { fileStorage.delete(key); }
+        catch (RuntimeException e) { log.warn("清理 OSS 对象失败 key={}", key, e); }
+    }
+
+
     static String sanitizeFileName(String originalFilename) {
         if (originalFilename == null || originalFilename.isBlank()) {
             return "unnamed";
@@ -136,28 +130,11 @@ public class DocumentService {
         return name;
     }
 
-    /**
-     * 提取小写扩展名（不含点），无扩展名时返回空串。
-     *
-     * @param fileName 文件名
-     * @return 小写扩展名
-     */
     static String extensionOf(String fileName) {
         int dot = fileName.lastIndexOf('.');
         if (dot < 0 || dot == fileName.length() - 1) {
             return "";
         }
         return fileName.substring(dot + 1).toLowerCase(Locale.ROOT);
-    }
-
-    private static void deleteQuietly(Path path) {
-        if (path == null) {
-            return;
-        }
-        try {
-            Files.deleteIfExists(path);
-        } catch (IOException e) {
-            log.warn("清理落盘文件失败 path={}", path, e);
-        }
     }
 }

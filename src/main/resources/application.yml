@@ -28,4 +28,10 @@ management:
       show-details: always
 
 app:
-  storage-dir: ${APP_STORAGE_DIR:./data/uploads}
+  oss:
+    enabled: true
+    endpoint: https://oss-cn-beijing.aliyuncs.com
+    bucket: grounded-kb
+    access-key-id: ${ALIYUN_OSS_ACCESS_KEY_ID:}
+    access-key-secret: ${ALIYUN_OSS_ACCESS_KEY_SECRET:}
+    key-prefix: documents/

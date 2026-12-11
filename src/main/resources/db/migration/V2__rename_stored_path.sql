@@ -1,0 +1,1 @@
+ALTER TABLE document RENAME COLUMN stored_path TO storage_key;
