@@ -265,7 +265,8 @@ class EvaluationTest {
         markdown.append("- 评测集：`eval/questions.jsonl`，共 ").append(report.totalQuestions())
                 .append(" 条（").append(report.answerableQuestions()).append(" 条可回答 + ")
                 .append(report.refuseQuestions()).append(" 条应拒答）\n");
-        markdown.append("- 样例文档：`samples/product-guide.md`、`samples/architecture.md`、`samples/evaluation.md`\n");
+        markdown.append("- 样例文档：`samples/product-guide.md`、`samples/architecture.md`、`samples/evaluation.md`，"
+                + "另含 3 篇干扰文档 `samples/legacy-v0.md`、`samples/competitor-note.md`、`samples/team-meeting.md`\n");
         markdown.append("- 模型：Embedding `").append(report.embeddingModel())
                 .append("` / Rerank `").append(report.rerankModel())
                 .append("` / LLM `").append(report.llmModel()).append("`\n");

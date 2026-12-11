@@ -2,7 +2,7 @@
 
 - 生成时间：2026-12-11 21:47:42
 - 评测集：`eval/questions.jsonl`，共 25 条（20 条可回答 + 5 条应拒答）
-- 样例文档：`samples/product-guide.md`、`samples/architecture.md`、`samples/evaluation.md`
+- 样例文档：`samples/product-guide.md`、`samples/architecture.md`、`samples/evaluation.md`，另含 3 篇干扰文档 `samples/legacy-v0.md`、`samples/competitor-note.md`、`samples/team-meeting.md`
 - 模型：Embedding `qwen3.7-text-embedding` / Rerank `qwen3.7-text-rerank` / LLM `qwen3.7-flash`
 - 参数：每路候选 20，RRF k=60，topK=5，评测总耗时 258s
 
