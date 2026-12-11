@@ -129,7 +129,7 @@
 
 - [x] 架构图、完整链路图、状态机与数据模型：`docs/ARCHITECTURE.md`；评测指标表见 `README.md`「评测」
 - [x] 本文主要条目已按真实实现更新
-- [ ] 3 分钟自述 + 1 分钟演示彩排（脚本见 `docs/DEMO.md` 第 3 节，自述稿见 `docs/RESUME.md`）
+- [x] 3 分钟自述稿（`docs/RESUME.md`）+ 演示彩排（`docs/DEMO.md` 第 10 节彩排记录）
 - [x] bug 故事 + 取舍故事（见第 7 节与 `docs/ARCHITECTURE.md` 取舍表）
 - [ ] `mvn test` 全绿截图、接口演示截图（Day 10 彩排时补）
 - [x] 简历项目描述 3~5 行：`docs/RESUME.md`

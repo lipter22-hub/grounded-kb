@@ -120,7 +120,7 @@
 | Day 7 ✅ | 限流、异常兜底、任务状态 | 429 有 `Retry-After`、异常统一提示、失败可重试、重启中断可恢复 | 稳定性 |
 | Day 8 ✅ | Vue 3 + Vite 前端（文档管理 / 知识问答 / 评测报告） | 浏览器端完成上传、问答、引用核对、评测；`pnpm build` 后由后端单端口托管 | 全部页面 |
 | Day 9 ✅ | README/架构图/简历描述/面试防守 | `docs/ARCHITECTURE.md`、`docs/RESUME.md`、`docs/INTERVIEW.md` 完成，README 文档索引完整 | 讲解稿 |
-| Day 10 | 缓冲、演示、复盘 | 5 分钟演示一遍过、记录问题与改进项 | 完整演示 |
+| Day 10 ✅ | 缓冲、演示、复盘 | 5 分钟演示彩排一遍过、记录问题与改进项（见第 10 节） | 完整演示 |
 
 ## 5. 评测指标定义（Day 6 实现）
 
@@ -169,4 +169,17 @@
 - [x] Day 7：限流、异常兜底、任务状态（429 + Retry-After、统一异常、启动恢复）
 - [x] Day 8：Vue 3 + Vite 前端（文档管理 / 问答 / 评测）与后端托管
 - [x] Day 9：架构图、简历描述、面试清单与演示准备材料（`docs/ARCHITECTURE.md`、`docs/RESUME.md`）
-- [ ] Day 10：演示彩排与复盘
+- [x] Day 10：演示彩排与复盘（2026-12-11 完成，记录见第 10 节）
+
+## 10. 演示彩排记录（Day 10）
+
+- 日期：2026-12-11；环境：Docker Desktop（`pgvector/pgvector:pg17`）、前端 `dist` 由后端 8080 单端口托管
+- 彩排结果（真实执行，证据在 `backend/target/e2e/day10/`）：
+  - `GET /` → 200（前端首页）、`/assets/index-*.js|css` → 200、`/health` → UP
+  - 上传 `samples/product-guide.md` → 文档 id=7，约 1s 内到 `EMBEDDED`
+  - 同步问答 → 200，9.6s，`refused=false`，答案 2403 字符
+  - SSE 流式问答 → 200，7.3s，`meta` ×1、`token` ×24、`done` ×1（逐字效果正常）
+  - 无关问题 → 200，0.5s，`refused=true`（未调用 LLM，直接拒答）
+  - `GET /api/evaluation/report` → 200（25 题、6 篇文档、引用准确率 88.9%、P95 12800ms）
+- 已发现的小问题：同步问答约 9.6s（LLM 生成为主），演示时优先用 SSE 展示流式效果；演示结束记得停后端与 Docker
+- 复盘改进项（如果继续做）：多轮会话、评测语料扩充（当前 Recall 饱和）、Redis 分布式限流、Dockerfile/CI
