@@ -104,7 +104,7 @@
 ### Step 6：工程与总结（0.5 分钟）
 
 - `mvn test` 全绿：测试覆盖上传、解析、检索、引用、拒答
-- 架构图（README）：单服务、PostgreSQL + pgvector、MyBatis-Plus、Flyway
+- 架构图（`docs/ARCHITECTURE.md`）：单服务、PostgreSQL + pgvector、MyBatis-Plus、Flyway
 - 明确的边界：不做登录/多租户/超大规模，Day 10 复盘“如果继续做会怎么演进”
 
 ## 4. 链路 × 每天贡献 × 完成标志
@@ -119,7 +119,7 @@
 | Day 6 ✅ | 评测集与指标 | 25 条评测集 + Recall@5/MRR/引用准确率/拒答正确率/P95 三组对比真实数字（`eval/report.md`） | 指标表格 |
 | Day 7 ✅ | 限流、异常兜底、任务状态 | 429 有 `Retry-After`、异常统一提示、失败可重试、重启中断可恢复 | 稳定性 |
 | Day 8 ✅ | Vue 3 + Vite 前端（文档管理 / 知识问答 / 评测报告） | 浏览器端完成上传、问答、引用核对、评测；`pnpm build` 后由后端单端口托管 | 全部页面 |
-| Day 9 | README/简历描述/面试防守 | README 完整、简历项目描述、10 个高频问题答案 | 讲解稿 |
+| Day 9 ✅ | README/架构图/简历描述/面试防守 | `docs/ARCHITECTURE.md`、`docs/RESUME.md`、`docs/INTERVIEW.md` 完成，README 文档索引完整 | 讲解稿 |
 | Day 10 | 缓冲、演示、复盘 | 5 分钟演示一遍过、记录问题与改进项 | 完整演示 |
 
 ## 5. 评测指标定义（Day 6 实现）
@@ -168,4 +168,5 @@
 - [x] Day 6：评测集与指标（25 条、三组策略对比）
 - [x] Day 7：限流、异常兜底、任务状态（429 + Retry-After、统一异常、启动恢复）
 - [x] Day 8：Vue 3 + Vite 前端（文档管理 / 问答 / 评测）与后端托管
-- [ ] Day 9~Day 10：见第 4 节
+- [x] Day 9：架构图、简历描述、面试清单与演示准备材料（`docs/ARCHITECTURE.md`、`docs/RESUME.md`）
+- [ ] Day 10：演示彩排与复盘
