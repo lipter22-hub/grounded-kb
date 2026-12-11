@@ -3,6 +3,7 @@ package com.zhiyuan.kb.document.controller;
 import com.zhiyuan.kb.common.api.ApiResponse;
 import com.zhiyuan.kb.document.dto.ChunkPageResponse;
 import com.zhiyuan.kb.document.dto.DocumentResponse;
+import com.zhiyuan.kb.document.dto.DocumentStatusSummary;
 import com.zhiyuan.kb.document.dto.DocumentUploadResponse;
 import com.zhiyuan.kb.document.service.DocumentService;
 import java.util.List;
@@ -40,6 +41,12 @@ public class DocumentController {
     @GetMapping
     public ApiResponse<List<DocumentResponse>> list() {
         return ApiResponse.success(documentService.listDocuments());
+    }
+
+    /** 各状态文档数汇总（前端任务看板 / 运维排查用）。 */
+    @GetMapping("/summary")
+    public ApiResponse<DocumentStatusSummary> summary() {
+        return ApiResponse.success(documentService.summary());
     }
 
     /** 文档详情。 */

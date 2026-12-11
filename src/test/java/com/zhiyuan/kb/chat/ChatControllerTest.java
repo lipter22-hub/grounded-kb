@@ -25,7 +25,10 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 /**
  * ChatController 接口契约测试：成功响应、参数错误 400 与 SSE 返回。
  */
-@WebMvcTest(ChatController.class)
+@WebMvcTest(controllers = ChatController.class,
+        excludeFilters = @org.springframework.context.annotation.ComponentScan.Filter(
+                type = org.springframework.context.annotation.FilterType.ASSIGNABLE_TYPE,
+                classes = com.zhiyuan.kb.common.ratelimit.RateLimitFilter.class))
 class ChatControllerTest {
 
     @Autowired

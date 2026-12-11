@@ -66,3 +66,9 @@ app:
     min-score: ${CHAT_MIN_SCORE:0.2}
     top-k: ${CHAT_TOP_K:5}
     retrieval-candidates: ${CHAT_RETRIEVAL_CANDIDATES:20}
+  rate-limit:
+    # 按客户端 IP + 接口分组（chat/default）的滑动窗口限流，单机内存实现
+    enabled: ${RATE_LIMIT_ENABLED:true}
+    window-seconds: ${RATE_LIMIT_WINDOW_SECONDS:60}
+    default-limit: ${RATE_LIMIT_DEFAULT_LIMIT:120}
+    chat-limit: ${RATE_LIMIT_CHAT_LIMIT:20}

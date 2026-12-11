@@ -26,7 +26,7 @@
 - [x] Day 4：向量 + BM25 混合召回（`POST /api/search`，RRF 融合）
 - [x] Day 5：Rerank、引用溯源、SSE 问答与拒答
 - [x] Day 6：评测集与指标（`eval/questions.jsonl` + 三组策略对比）
-- [ ] Day 7：限流、异常处理、任务状态
+- [x] Day 7：限流、异常处理、任务状态
 - [ ] Day 8：最简前端、测试
 - [ ] Day 9：README/简历项目描述、面试防守
 - [ ] Day 10：缓冲、演示、复盘
@@ -96,6 +96,7 @@ curl -F "file=@README.md" http://localhost:8080/api/documents
 | GET | `/api/documents/{id}` | 文档详情 |
 | GET | `/api/documents/{id}/chunks?page=1&size=50` | 分页查看切块（`size` 1~100） |
 | POST | `/api/documents/{id}/parse` | 手动重新触发解析与向量化（仅 `UPLOADED`/`FAILED` 状态允许） |
+| GET | `/api/documents/summary` | 各状态文档数量汇总（`byStatus`，前端状态卡片/排查用） |
 
 ```bash
 curl -F "file=@README.md" http://localhost:8080/api/documents   # 上传，返回 id
@@ -186,6 +187,27 @@ app:
 - 切换模型/端点只改配置（`EMBEDDING_BASE_URL`、`EMBEDDING_MODEL`）；若维度变化，需要新增 Flyway 迁移调整列并整库重算向量；
 - 向量写入使用 `CAST(? AS vector)`；HNSW 余弦索引见 `V3__add_embedding_metadata.sql`。
 
+### 可靠性（Day 7）
+
+**限流**：`RateLimitFilter` 按「客户端 IP + 接口分组」做滑动窗口限流（默认 120 次/60 秒，问答组 20 次/60 秒，可配置）；超限返回 HTTP 429、`Retry-After: 60`，响应体仍是统一的 `ApiResponse`。当前为单机内存实现，多实例部署需换 Redis 计数（遗留项已记录）。
+
+```yaml
+app:
+  rate-limit:
+    enabled: ${RATE_LIMIT_ENABLED:true}
+    window-seconds: ${RATE_LIMIT_WINDOW_SECONDS:60}
+    default-limit: ${RATE_LIMIT_DEFAULT_LIMIT:120}   # /api/** 每分钟每 IP
+    chat-limit: ${RATE_LIMIT_CHAT_LIMIT:20}          # /api/chat/** 单独更严
+```
+
+**统一异常兜底**：业务异常、上传超限 413、请求体错误 400、参数类型错误 400、方法不支持 405、媒体类型不支持 415、接口不存在 404、限流 429、未预期异常 500 都转换为统一 `{code,message,data}`，不向前端暴露堆栈。
+
+**任务状态可查、失败可重试**：
+
+- `GET /api/documents` / `GET /api/documents/{id}` 返回状态与 `errorMessage`；`GET /api/documents/summary` 返回各状态数量；
+- 服务重启时，`StaleDocumentRecovery`（`ApplicationRunner`）把中断在 `UPLOADED`/`PARSING`/`CHUNKED` 的文档置为 `FAILED`，`errorMessage` 为「服务重启导致处理中断，请手动重新解析」，之后可调 `POST /api/documents/{id}/parse` 重跑；
+- 已 `EMBEDDED`/`FAILED` 的文档不会被启动恢复误伤。
+
 ### 评测（Day 6）
 
 评测集 `eval/questions.jsonl`：25 条（20 条可回答 + 5 条应拒答），覆盖格式/上传限制/状态机/重试/切块参数/OSS/技术选型/混合召回/RRF/Rerank/引用/评测指标等。
@@ -205,13 +227,23 @@ mvn test -Dtest=EvaluationTest -Deval.enabled=true
 | B 向量 + BM25（RRF） | 1.000 | 1.000 | 0.910 |
 | C 向量 + BM25 + Rerank | 1.000 | 1.000 | 0.975 |
 
-策略 C 端到端：拒答正确率 25/25（100%），引用准确率 27/32（84.4%），答案带引用比例 20/20（100%），P95 延迟 13689ms。
+策略 C 端到端：拒答正确率 25/25（100%），引用准确率 24/27（88.9%），答案带引用比例 20/20（100%），P95 延迟 14105ms。
 
 结论与局限（如实记录）：
 
 - 当前语料只有 6 篇、约 40 个切块，Recall@5 已饱和为 1.0，指标差异主要体现在排序质量（MRR）；
 - Rerank 把 MRR@10 从 0.925 提升到 0.975（+5.4%），说明粗排噪声主要靠精排消除；
 - 混合召回在此语料下 MRR（0.910）略低于纯向量（0.925）：语料太小，BM25 单字 + 相邻二元组的命中噪声被 RRF 放大，属于小规模评测的已知局限；语料扩大（几百份文档）后需要重新验证混合召回收益，不能把「混合召回一定更好」当结论。
+
+### 引用质量排查（Day 7）
+
+`eval/report.md` 末尾会列出「答案引用了 `[n]`，但该切片未命中标准关键词」的明细，用于定位引用错误：
+
+- 第一次运行：4 处不匹配（Q2×2、Q8、Q17），引用准确率 27/32（84.4%）；
+- 调整 `ChatService` 的 SYSTEM_PROMPT：增加「只引用与结论直接相关的编号；仅顺带出现关键词的片段不要引用、不要为凑数引用」；
+- 第二次运行：不匹配降为 2 处（Q2×1、Q17×1），引用总数 33→27、引用准确率 84.4%→88.9%；
+- 残留 2 处分析：Q2 引用了干扰文档中的「文件上限 20MB」，属于**真实多引**（对抗性干扰样例有效）；Q17 引用的「评测目标」段落内容实际相关，按当前「文档名 + 标准关键词」判定属于**指标口径误伤**；
+- 结论：单靠 prompt 不能完全消除引用错误，后续可增加「引用后校验 / 关键实体匹配」；当前口径与残留问题如实记录，不粉饰指标。
 
 ## 测试
 
@@ -225,8 +257,9 @@ mvn test
 - DashScope Embedding 客户端用 JDK 内置 `HttpServer` 模拟接口，验证分批、顺序、重试与错误处理，不访问外网；
 - 检索测试：分词器/BM25/RRF 单元测试；`@WebMvcTest` 验证检索接口契约；集成测试直插受控向量，验证「向量召回 + 关键词召回 + RRF 融合」的排序与降级（无关键词命中时仍返回向量候选），不依赖外网；
 - 问答测试：Rerank/LLM 客户端用 JDK 内置 `HttpServer` 模拟；ChatService 单测覆盖引用编号、prompt 拼装与两条拒答路径；`ChatIntegrationTest` 用真库 + 桩服务覆盖「检索 → Rerank → 引用 → 拒答 → SSE」整条链路；
+- 可靠性测试：限流器滑动窗口单测、限流 Filter 单测、全局异常处理单测；Testcontainers 集成验证真实 429（含 `Retry-After`）与「启动恢复 PARSING 文档」；
 - 评测测试：`EvaluationTest` 默认跳过（会真实调用 DashScope，约 4~5 分钟），显式开启后自动生成 `eval/report.md`，见「评测」一节；
-- 共 100 个测试（97 通过 + 3 个默认跳过：2 个 OSS 冒烟 + 1 个评测）；
+- 共 121 个测试（118 通过 + 3 个默认跳过：2 个 OSS 冒烟 + 1 个评测）；
 - 真实 OSS 冒烟测试默认不执行，需显式开启（会真实上传/读取/删除一个临时对象）：
 
 ```bash

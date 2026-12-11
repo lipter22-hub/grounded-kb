@@ -23,7 +23,10 @@ import org.springframework.test.web.servlet.MockMvc;
 /**
  * RetrievalController 的 MVC 切片测试：验证 JSON 绑定与统一响应/异常映射。
  */
-@WebMvcTest(RetrievalController.class)
+@WebMvcTest(controllers = RetrievalController.class,
+        excludeFilters = @org.springframework.context.annotation.ComponentScan.Filter(
+                type = org.springframework.context.annotation.FilterType.ASSIGNABLE_TYPE,
+                classes = com.zhiyuan.kb.common.ratelimit.RateLimitFilter.class))
 class RetrievalControllerTest {
 
     @Autowired

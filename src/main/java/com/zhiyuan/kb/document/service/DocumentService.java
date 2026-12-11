@@ -6,6 +6,7 @@ import com.zhiyuan.kb.document.DocumentStatus;
 import com.zhiyuan.kb.document.dto.ChunkPageResponse;
 import com.zhiyuan.kb.document.dto.DocumentChunkResponse;
 import com.zhiyuan.kb.document.dto.DocumentResponse;
+import com.zhiyuan.kb.document.dto.DocumentStatusSummary;
 import com.zhiyuan.kb.document.dto.DocumentUploadResponse;
 import com.zhiyuan.kb.document.entity.DocumentChunkEntity;
 import com.zhiyuan.kb.document.entity.DocumentEntity;
@@ -14,8 +15,10 @@ import com.zhiyuan.kb.document.mapper.DocumentMapper;
 import com.zhiyuan.kb.storage.FileStorage;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -169,6 +172,25 @@ public class DocumentService {
         }
         processingService.parseAsync(id);
         return getDocument(id);
+    }
+
+    /**
+     * 各状态文档数汇总，供前端任务看板与运维排查使用。
+     *
+     * @return 总数 + 按固定状态顺序的计数
+     */
+    public DocumentStatusSummary summary() {
+        List<DocumentEntity> rows = documentMapper.selectList(Wrappers.<DocumentEntity>lambdaQuery()
+                .select(DocumentEntity::getStatus));
+        Map<String, Long> byStatus = new LinkedHashMap<>();
+        for (String status : List.of(DocumentStatus.UPLOADED, DocumentStatus.PARSING,
+                DocumentStatus.CHUNKED, DocumentStatus.EMBEDDED, DocumentStatus.FAILED)) {
+            byStatus.put(status, 0L);
+        }
+        for (DocumentEntity row : rows) {
+            byStatus.merge(row.getStatus(), 1L, Long::sum);
+        }
+        return new DocumentStatusSummary(rows.size(), byStatus);
     }
 
     private DocumentEntity requireDocument(Long id) {

@@ -316,6 +316,27 @@ class EvaluationTest {
         }
         markdown.append("\n> 说明：指标为单次运行结果；评测集规模较小，数值仅供策略间横向对比，不代表线上效果。\n");
 
+        markdown.append("\n## 引用不匹配明细（答案引用了 [n]，但该切片未命中标准关键词）\n\n");
+        boolean hasMismatch = false;
+        for (EvalResult result : report.results()) {
+            if (result.question().shouldRefuse() || result.chat().refused()) {
+                continue;
+            }
+            List<String> mismatches = mismatchedCitations(result);
+            if (mismatches.isEmpty()) {
+                continue;
+            }
+            hasMismatch = true;
+            markdown.append("- Q").append(result.question().id()).append(' ')
+                    .append(result.question().question()).append('\n');
+            for (String mismatch : mismatches) {
+                markdown.append("  - ").append(mismatch).append('\n');
+            }
+        }
+        if (!hasMismatch) {
+            markdown.append("- 无\n");
+        }
+
         Files.writeString(REPORT_PATH, markdown.toString(), StandardCharsets.UTF_8);
     }
 
@@ -346,7 +367,8 @@ class EvaluationTest {
             row.put("rankRerank", result.rankRerank());
             row.put("refused", result.chat().refused());
             row.put("answer", result.chat().answer());
-            row.put("citations", result.chat().citations().size());
+            row.put("citationCount", result.chat().citations().size());
+            row.put("citations", citationRows(result));
             row.put("latencyMs", result.chat().latencyMs());
             rows.add(row);
         }
@@ -469,6 +491,50 @@ class EvaluationTest {
             return false;
         }
         return question.keywords().stream().anyMatch(keyword -> citation.content().contains(keyword));
+    }
+
+    /** 把一道题的引用整理成可读明细（写入 details.json，也供报告的问题分析使用）。 */
+    private static List<Map<String, Object>> citationRows(EvalResult result) {
+        List<Integer> citedIndexes = extractCitationIndexes(result.chat().answer());
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (ChatCitation citation : result.chat().citations()) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("index", citation.index());
+            row.put("documentName", citation.documentName());
+            row.put("chunkIndex", citation.chunkIndex());
+            row.put("heading", citation.heading());
+            row.put("cited", citedIndexes.contains(citation.index()));
+            row.put("relatedByKeyword", isRelevantCitation(citation, result.question()));
+            rows.add(row);
+        }
+        return rows;
+    }
+
+    /** 答案中引用了、但未命中标准关键词的切片（用于人工排查引用准确性）。 */
+    private static List<String> mismatchedCitations(EvalResult result) {
+        List<Integer> citedIndexes = extractCitationIndexes(result.chat().answer());
+        List<String> mismatches = new ArrayList<>();
+        for (ChatCitation citation : result.chat().citations()) {
+            if (!citedIndexes.contains(citation.index()) || isRelevantCitation(citation, result.question())) {
+                continue;
+            }
+            mismatches.add("[" + citation.index() + "] " + citation.documentName()
+                    + " #" + citation.chunkIndex() + " " + safe(citation.heading())
+                    + "：「" + abbreviate(citation.content(), 70) + "」");
+        }
+        return mismatches;
+    }
+
+    private static String abbreviate(String text, int maxChars) {
+        if (text == null) {
+            return "";
+        }
+        String normalized = text.replaceAll("\\s+", " ").trim();
+        return normalized.length() <= maxChars ? normalized : normalized.substring(0, maxChars) + "…";
+    }
+
+    private static String safe(String value) {
+        return value == null || value.isBlank() ? "-" : value;
     }
 
     private static List<ChunkRef> toRefs(List<RetrievedChunk> chunks, int depth) {

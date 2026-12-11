@@ -21,7 +21,10 @@ import org.springframework.test.web.servlet.MockMvc;
 /**
  * DocumentController 的 MVC 切片测试：只验证请求绑定与统一响应/异常映射。
  */
-@WebMvcTest(DocumentController.class)
+@WebMvcTest(controllers = DocumentController.class,
+        excludeFilters = @org.springframework.context.annotation.ComponentScan.Filter(
+                type = org.springframework.context.annotation.FilterType.ASSIGNABLE_TYPE,
+                classes = com.zhiyuan.kb.common.ratelimit.RateLimitFilter.class))
 class DocumentControllerTest {
 
     @Autowired
