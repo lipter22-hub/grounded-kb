@@ -40,6 +40,7 @@ public class DocxDocumentParser implements DocumentParser {
 
     @Override
     public boolean supports(String extension) {
+        // 检查扩展名是否为 docx IgnoreCase 转换为小写
         return "docx".equalsIgnoreCase(extension);
     }
 
@@ -51,8 +52,9 @@ public class DocxDocumentParser implements DocumentParser {
         // XWPFDocument 从字节数组读取整个 docx（本质是 zip），用完必须 close
         try (XWPFDocument document = new XWPFDocument(new ByteArrayInputStream(content))) {
             List<ParsedBlock> blocks = new ArrayList<>();
-            String currentHeading = null;
+            String currentHeading = null; // 当前章节标题
             int paragraphCount = 0;
+            // 遍历word文档里面的内容
             for (IBodyElement element : document.getBodyElements()) {
                 if (element instanceof XWPFParagraph paragraph) {
                     paragraphCount++;

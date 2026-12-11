@@ -28,6 +28,10 @@ management:
       show-details: always
 
 app:
+  chunk:
+    max-chars: 500
+    overlap-chars: 50
+    min-chars: 30
   oss:
     enabled: true
     endpoint: https://oss-cn-beijing.aliyuncs.com
