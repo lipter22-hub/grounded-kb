@@ -1,9 +1,9 @@
 {
-  "generatedAt" : "2026-12-11 22:58:55",
+  "generatedAt" : "2026-12-11 23:16:41",
   "embeddingModel" : "qwen3.7-text-embedding",
   "rerankModel" : "qwen3.7-text-rerank",
   "llmModel" : "qwen3.7-flash",
-  "elapsedMillis" : 221150,
+  "elapsedMillis" : 222623,
   "documentCount" : 6,
   "documents" : [ "architecture.md", "competitor-note.md", "evaluation.md", "legacy-v0.md", "product-guide.md", "team-meeting.md" ],
   "questionCount" : 25,
@@ -32,13 +32,13 @@
     "refusalCorrect" : 25,
     "refusalTotal" : 25,
     "refusalAccuracy" : 1.0,
-    "citationCorrect" : 23,
-    "citationTotal" : 25,
-    "citationAccuracy" : 0.92,
+    "citationCorrect" : 24,
+    "citationTotal" : 27,
+    "citationAccuracy" : 0.8888888888888888,
     "answersWithCitation" : 20,
     "answeredCount" : 20,
     "answerableCount" : 20,
-    "p95LatencyMs" : 12587
+    "p95LatencyMs" : 12800
   },
   "perQuestion" : [ {
     "id" : 1,

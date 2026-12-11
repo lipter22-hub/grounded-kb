@@ -2,10 +2,12 @@ package com.zhiyuan.kb.chat;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.catchThrowableOfType;
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
@@ -19,11 +21,17 @@ import com.zhiyuan.kb.rerank.RerankedChunk;
 import com.zhiyuan.kb.retrieval.RetrievalService;
 import com.zhiyuan.kb.retrieval.model.FusedChunk;
 import com.zhiyuan.kb.retrieval.model.RetrievedChunk;
+import java.io.IOException;
+import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Consumer;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.http.HttpStatus;
+import org.springframework.web.servlet.mvc.method.annotation.ResponseBodyEmitter.DataWithMediaType;
+import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 
 /**
  * ChatService 单元测试：验证引用组装、拒答策略、prompt 拼装与参数校验，不访问数据库与外部服务。
@@ -176,7 +184,121 @@ class ChatServiceTest {
         verify(llmClient).complete(anyString(), anyString());
     }
 
+    // ---------------------------------------------------------------- SSE 边界场景
+
+    @Test
+    void stream_threadPoolRejected_emitsErrorEventAndCompletes() {
+        RecordingSseEmitter recorder = new RecordingSseEmitter();
+        ChatService service = new ChatService(retrievalService, rerankService, llmClient,
+                defaultProperties(), command -> {
+                    throw new java.util.concurrent.RejectedExecutionException("pool full");
+                }, new ObjectMapper(), () -> recorder);
+
+        SseEmitter emitter = service.stream("问题", null);
+
+        assertThat(emitter).isSameAs(recorder);
+        assertThat(recorder.eventNames).containsExactly("error");
+        assertThat(recorder.payloads.get(0)).contains("当前问答请求过多");
+        assertThat(recorder.completed.get()).isTrue();
+        verifyNoInteractions(retrievalService, llmClient);
+    }
+
+    @Test
+    void stream_clientDisconnected_stopsConsumingLlmStream() {
+        RecordingSseEmitter recorder = new RecordingSseEmitter();
+        ChatService service = new ChatService(retrievalService, rerankService, llmClient,
+                defaultProperties(), Runnable::run, new ObjectMapper(), () -> recorder);
+        FusedChunk chunk = fused(1L, "文档.md", "召回相关内容");
+        when(retrievalService.retrieve(anyString(), anyInt(), anyInt())).thenReturn(List.of(chunk));
+        when(rerankService.rerank(anyString(), anyList(), anyInt()))
+                .thenReturn(List.of(new RerankedChunk(chunk, 0.9, 1, true)));
+        AtomicBoolean generationStopped = new AtomicBoolean(false);
+        doAnswer(invocation -> {
+            @SuppressWarnings("unchecked")
+            Consumer<String> onDelta = invocation.getArgument(2);
+            onDelta.accept("甲");
+            recorder.fireError(new IOException("Broken pipe"));
+            try {
+                onDelta.accept("乙");
+            } catch (IllegalStateException expected) {
+                generationStopped.set(true);
+                throw expected;
+            }
+            return null;
+        }).when(llmClient).stream(anyString(), anyString(), any());
+
+        SseEmitter emitter = service.stream("召回怎么算", null);
+
+        assertThat(emitter).isSameAs(recorder);
+        assertThat(generationStopped.get()).as("客户端断开后应停止消费模型流").isTrue();
+        assertThat(recorder.eventNames).containsExactly("meta", "token");
+        assertThat(recorder.payloads.get(1)).contains("甲").doesNotContain("乙");
+        assertThat(recorder.completed.get()).isTrue();
+    }
+
     // ---------------------------------------------------------------- helpers
+
+    private static ChatProperties defaultProperties() {
+        ChatProperties properties = new ChatProperties();
+        properties.setTopK(5);
+        properties.setMinScore(0.2);
+        properties.setMinVectorScore(0.2);
+        properties.setRetrievalCandidates(10);
+        return properties;
+    }
+
+    /** 记录 SSE 事件的探针：不依赖 Servlet 容器即可断言事件名、数据与完成状态。 */
+    static class RecordingSseEmitter extends SseEmitter {
+
+        final List<String> eventNames = new ArrayList<>();
+        final List<String> payloads = new ArrayList<>();
+        final AtomicBoolean completed = new AtomicBoolean(false);
+        private Consumer<Throwable> errorCallback;
+
+        RecordingSseEmitter() {
+            super(120_000L);
+        }
+
+        @Override
+        public void send(SseEventBuilder builder) {
+            StringBuilder data = new StringBuilder();
+            for (DataWithMediaType part : builder.build()) {
+                if (part.getData() != null) {
+                    data.append(part.getData());
+                }
+            }
+            payloads.add(data.toString());
+            eventNames.add(eventNameOf(data.toString()));
+        }
+
+        @Override
+        public void onError(Consumer<Throwable> callback) {
+            this.errorCallback = callback;
+            super.onError(callback);
+        }
+
+        void fireError(Throwable error) {
+            if (errorCallback != null) {
+                errorCallback.accept(error);
+            }
+        }
+
+        @Override
+        public void complete() {
+            completed.set(true);
+            super.complete();
+        }
+
+        /** SSE 事件名编码在事件文本的 {@code event:xxx} 行里，从 payload 中解析，避免依赖内部字段。 */
+        private static String eventNameOf(String payload) {
+            for (String line : payload.split("\n")) {
+                if (line.startsWith("event:")) {
+                    return line.substring("event:".length()).trim();
+                }
+            }
+            return null;
+        }
+    }
 
     private static FusedChunk fusedWithVector(long chunkId, String documentName, String content, double vectorScore) {
         FusedChunk chunk = fused(chunkId, documentName, content);

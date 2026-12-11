@@ -15,8 +15,10 @@ import java.util.Map;
 import java.util.concurrent.Executor;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.http.HttpStatus;
@@ -65,19 +67,37 @@ public class ChatService {
     private final ChatProperties chatProperties;
     private final Executor chatExecutor;
     private final ObjectMapper objectMapper;
+    private final Supplier<SseEmitter> emitterFactory;
 
+    /**
+     * 生产用构造器：SSE 连接由默认工厂创建；{@link #emitterFactory} 作为测试注入点。
+     */
+    @Autowired
     public ChatService(RetrievalService retrievalService,
                        RerankService rerankService,
                        LlmClient llmClient,
                        ChatProperties chatProperties,
                        @Qualifier("chatExecutor") Executor chatExecutor,
                        ObjectMapper objectMapper) {
+        this(retrievalService, rerankService, llmClient, chatProperties, chatExecutor, objectMapper,
+                () -> new SseEmitter(SSE_TIMEOUT_MILLIS));
+    }
+
+    /** 测试用构造器：允许注入自定义 SseEmitter（探针），便于验证事件与客户端断开行为。 */
+    ChatService(RetrievalService retrievalService,
+                RerankService rerankService,
+                LlmClient llmClient,
+                ChatProperties chatProperties,
+                Executor chatExecutor,
+                ObjectMapper objectMapper,
+                Supplier<SseEmitter> emitterFactory) {
         this.retrievalService = retrievalService;
         this.rerankService = rerankService;
         this.llmClient = llmClient;
         this.chatProperties = chatProperties;
         this.chatExecutor = chatExecutor;
         this.objectMapper = objectMapper;
+        this.emitterFactory = emitterFactory;
     }
 
     /**
@@ -122,7 +142,7 @@ public class ChatService {
      */
     public SseEmitter stream(String rawQuestion, Integer topK) {
         String question = validateQuestion(rawQuestion);
-        SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MILLIS);
+        SseEmitter emitter = emitterFactory.get();
         AtomicBoolean clientGone = new AtomicBoolean(false);
         emitter.onCompletion(() -> clientGone.set(true));
         emitter.onTimeout(() -> {
