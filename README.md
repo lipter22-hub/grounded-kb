@@ -9,7 +9,8 @@
 - Java 21 / Spring Boot 3.5.x / Maven
 - PostgreSQL + pgvector（向量检索）
 - 阿里云 OSS（对象存储，保存文档原件）
-- 后续接入 Embedding、LLM、BM25、Rerank
+- 阿里云百炼 DashScope（Embedding：`qwen3.7-text-embedding`，1024 维）
+- 后续接入 LLM、BM25、Rerank
 - Redis（缓存/限流，后续）
 - Vue 3（最简管理界面，后续）
 
@@ -18,7 +19,7 @@
 - [x] Day 0：项目骨架、健康检查、PostgreSQL + pgvector 编排
 - [x] Day 1：文档上传、元数据表结构
 - [x] Day 2：文档解析与 Chunk
-- [ ] Day 3：Embedding 与向量索引
+- [x] Day 3：Embedding 与向量索引
 - [ ] Day 4：向量 + BM25 混合召回
 - [ ] Day 5：Rerank、引用溯源、SSE 问答
 - [ ] Day 6：评测集与指标
@@ -32,10 +33,10 @@
 ```text
 src/main/java/com/zhiyuan/kb/
 ├─ common/       # 通用响应、异常、配置
-├─ config/       # 配置装配（阿里云 OSS 等）
+├─ config/       # 配置装配（OSS、Embedding 等）
 ├─ storage/      # 文件存储抽象与 OSS 实现
-├─ document/     # 文档上传、解析、切块、元数据
-├─ embedding/    # 向量化
+├─ document/     # 文档上传、解析、切块、向量化管道、元数据
+├─ embedding/    # 向量化（DashScope 客户端）
 ├─ retrieval/    # 向量检索、BM25、融合、Rerank
 ├─ chat/         # 问答、引用、SSE
 └─ eval/         # 评测集与指标
@@ -43,12 +44,18 @@ src/main/java/com/zhiyuan/kb/
 
 ## 本地启动
 
-启动前先配置 OSS 密钥（RAM 子账号，仅授予 `grounded-kb` bucket 的读写权限，不要用主账号 AK）：
+启动前先配置两类密钥（**都不要提交到 Git**）：
+
+1. OSS：RAM 子账号，仅授予 `grounded-kb` bucket 的读写权限，不要用主账号 AK；
+2. Embedding：阿里云百炼控制台创建的 DashScope API Key（`sk-` 开头）。
 
 ```bash
 export ALIYUN_OSS_ACCESS_KEY_ID=...
 export ALIYUN_OSS_ACCESS_KEY_SECRET=...
+export DASHSCOPE_API_KEY=...
 ```
+
+Windows 建议设为系统环境变量后**重启 IDEA/终端**使其生效。
 
 ```bash
 docker compose up -d
@@ -74,8 +81,8 @@ curl -F "file=@README.md" http://localhost:8080/api/documents
 {"code":200,"message":"success","data":{"id":1,"originalName":"README.md","status":"UPLOADED"}}
 ```
 
-上传成功后异步执行「解析 → 切块 → 写入 `document_chunk`」，文档状态按
-`UPLOADED → PARSING → CHUNKED` 流转；解析失败则变 `FAILED` 并写入 `error_message`，可手动重新解析。
+上传成功后异步执行「解析 → 切块 → 写入 `document_chunk` → 向量化写 `embedding`」，文档状态按
+`UPLOADED → PARSING → CHUNKED → EMBEDDED` 流转；解析或向量化失败则变 `FAILED` 并写入 `error_message`，可手动重新触发。
 
 ### 文档接口
 
@@ -85,7 +92,7 @@ curl -F "file=@README.md" http://localhost:8080/api/documents
 | GET | `/api/documents` | 文档列表（含状态与 chunk 数） |
 | GET | `/api/documents/{id}` | 文档详情 |
 | GET | `/api/documents/{id}/chunks?page=1&size=50` | 分页查看切块（`size` 1~100） |
-| POST | `/api/documents/{id}/parse` | 手动重新解析（仅 `UPLOADED`/`FAILED` 状态允许） |
+| POST | `/api/documents/{id}/parse` | 手动重新触发解析与向量化（仅 `UPLOADED`/`FAILED` 状态允许） |
 
 ```bash
 curl -F "file=@README.md" http://localhost:8080/api/documents   # 上传，返回 id
@@ -93,15 +100,33 @@ curl http://localhost:8080/api/documents/1                       # 看状态与 
 curl "http://localhost:8080/api/documents/1/chunks?page=1&size=10"  # 看切块内容
 ```
 
+### 向量化配置
+
+```yaml
+app:
+  embedding:
+    base-url: ${EMBEDDING_BASE_URL:https://ws-70ld4xigr7gvgvty.cn-beijing.maas.aliyuncs.com/compatible-mode/v1}
+    model: ${EMBEDDING_MODEL:qwen3.7-text-embedding}
+    dimensions: 1024
+    batch-size: 10
+    api-key: ${DASHSCOPE_API_KEY:}
+```
+
+- 端点使用阿里云百炼「按量付费」工作空间的 OpenAI 兼容接口，模型 `qwen3.7-text-embedding` 返回 1024 维向量；
+- 切换模型/端点只改配置（`EMBEDDING_BASE_URL`、`EMBEDDING_MODEL`）；若维度变化，需要新增 Flyway 迁移调整列并整库重算向量；
+- 向量写入使用 `CAST(? AS vector)`；HNSW 余弦索引见 `V3__add_embedding_metadata.sql`。
+
 ## 测试
 
 ```bash
 mvn test
 ```
 
-- 单元测试使用 Mockito 模拟文件存储，不访问 OSS，不依赖网络；
-- 集成测试用 Testcontainers 启动 `pgvector/pgvector:pg17`（需本机 Docker），文件存储替换为内存实现；无 Docker 时整类自动跳过；
-- 集成测试覆盖完整管道：上传 → 异步解析 → 切块入库 → 查询接口；坏文件变 `FAILED`、失败后重试、`CHUNKED` 文档重解析返回 409；
+- 单元测试使用 Mockito 模拟文件存储与业务依赖，不访问 OSS、不访问外网；
+- 集成测试用 Testcontainers 启动 `pgvector/pgvector:pg17`（需本机 Docker），文件存储替换为内存实现，Embedding 替换为桩实现（1024 维），无 Docker 时整类自动跳过；
+- 集成测试覆盖完整管道：上传 → 异步解析 → 切块入库 → 向量化 → `EMBEDDED`；坏文件变 `FAILED`、向量化失败回退 `FAILED`、失败后可重试、`EMBEDDED` 文档重解析返回 409；以及路径穿越、空文件 400、不支持类型 415；
+- DashScope Embedding 客户端用 JDK 内置 `HttpServer` 模拟接口，验证分批、顺序、重试与错误处理，不访问外网；
+- 共 51 个测试（49 通过 + 2 个 OSS 冒烟默认跳过）；
 - 真实 OSS 冒烟测试默认不执行，需显式开启（会真实上传/读取/删除一个临时对象）：
 
 ```bash

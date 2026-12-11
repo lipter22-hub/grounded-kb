@@ -41,8 +41,9 @@ app:
     key-prefix: documents/
   embedding:
     enabled: true
-    base-url: https://dashscope.aliyuncs.com/compatible-mode/v1
-    model: text-embedding-v3
+    # 阿里云百炼「按量付费」工作空间端点（OpenAI 兼容）；可用环境变量覆盖
+    base-url: ${EMBEDDING_BASE_URL:https://ws-70ld4xigr7gvgvty.cn-beijing.maas.aliyuncs.com/compatible-mode/v1}
+    model: ${EMBEDDING_MODEL:qwen3.7-text-embedding}
     dimensions: 1024
     batch-size: 10
     api-key: ${DASHSCOPE_API_KEY:}

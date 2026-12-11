@@ -23,7 +23,7 @@
 |---|---|---|---|
 | 文档上传 | 拖拽/选择文件，20MB 内 pdf/docx/txt/md，非法文件有明确错误提示 | multipart 上传、类型/大小/路径穿越校验、UUID 落盘 | Day 1 |
 | 解析与切块 | 文档列表状态自动变化：`UPLOADED → PARSING → CHUNKED`，显示块数；失败显示原因 | PDFBox / POI / 纯文本解析、按标题段落切块（带重叠）、chunk 入库 | Day 2 |
-| 向量化 | 文档状态到 `EMBEDDED`，块数/维度可见 | DashScope `text-embedding-v3`（1024 维）+ pgvector 索引 | Day 3 |
+| 向量化 | 文档状态到 `EMBEDDED`，块数/维度可见 | DashScope `qwen3.7-text-embedding`（1024 维）+ pgvector 索引 | Day 3 |
 | 混合召回 | 问答时的“检索证据”面板：向量 top-k、BM25 top-k、融合排序与分数 | pgvector 余弦检索 + PostgreSQL 全文/BM25 式检索 + 融合 | Day 4 |
 | 带引用回答 | 答案流式输出，带 `[1][2]` 引用角标，点击展开原文片段 | Rerank + 引用构造 + SSE 流式 + LLM | Day 5 |
 | 拒答 | 问知识库没有的内容，明确回答“未找到相关内容”并给出相关度 | 相关度阈值 + 引用校验 | Day 5 |
@@ -115,7 +115,7 @@
 |---|---|---|---|
 | Day 1 ✅ | 上传接口 + 三张基础表 | 上传成功落 OSS 并入库，`mvn test` 绿 | 上传动作 |
 | Day 2 ✅ | 解析（PDF/DOCX/TXT/MD）与切块 | 状态变 CHUNKED，chunk 表有记录，内容可读，测试通过 | 状态流转、块数 |
-| Day 3 | Embedding + pgvector 索引 | 状态变 EMBEDDED，向量写入并可做相似度检索 | 向量检索结果 |
+| Day 3 ✅ | Embedding + pgvector 索引 | 状态变 EMBEDDED，向量写入并可做相似度检索 | 向量检索结果 |
 | Day 4 | 向量 + BM25 混合召回 | 给定问题能返回融合后的 top-k 与分数 | 检索证据面板 |
 | Day 5 | Rerank + 引用溯源 + SSE 问答 + 拒答 | 问答带 `[n]` 引用、可展开原文；无关问题拒答 | 问答与引用 |
 | Day 6 | 评测集与指标 | 25 条评测集 + Recall@5/MRR/引用准确率/P95，三组对比 | 指标表格 |
@@ -164,4 +164,5 @@
 
 - [x] Day 1：文档上传、元数据表结构
 - [x] Day 2：文档解析与 Chunk
-- [ ] Day 3~Day 10：见第 4 节
+- [x] Day 3：Embedding 与向量索引
+- [ ] Day 4~Day 10：见第 4 节
