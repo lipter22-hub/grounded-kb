@@ -24,7 +24,7 @@ import org.springframework.stereotype.Component;
  *   <li>正文一个段落 = 一个 {@link ParsedBlock}，空段落跳过；</li>
  *   <li>标题段落（样式名为 Heading N / 标题 N）自身也成一个块，并作为后续块
  *       的 {@code heading} 标签，直到遇到下一个标题；</li>
- *   <li>表格按行展开：单元格用 " | " 连接，一行文本 = 一个块；</li>
+ *   <li>整张表格 = 一个块：表内每行拼成“单元格 | 单元格”，行与行之间用换行连接；</li>
  *   <li>只支持 .docx（老格式 .doc 需要另外的解析库，不在本项目范围）。</li>
  * </ul>
  *
@@ -67,7 +67,7 @@ public class DocxDocumentParser implements DocumentParser {
                     }
                     blocks.add(new ParsedBlock(trimmed, null, currentHeading));
                 } else if (element instanceof XWPFTable table) {
-                    // 表格：一行拼成一段文本，当作一个块
+                    // 表格：整张表作为一个块；每行内单元格用 " | " 连接，行与行用换行连接
                     List<String> rows = extractTableRows(table);
                     if (!rows.isEmpty()) {
                         blocks.add(new ParsedBlock(String.join("\n", rows), null, currentHeading));
