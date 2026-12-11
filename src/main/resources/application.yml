@@ -47,3 +47,22 @@ app:
     dimensions: 1024
     batch-size: 10
     api-key: ${DASHSCOPE_API_KEY:}
+  rerank:
+    enabled: ${RERANK_ENABLED:true}
+    # DashScope 文本排序服务：工作空间根地址，接口路径在代码中拼接 /api/v1/services/rerank/text-rerank/text-rerank
+    base-url: ${RERANK_BASE_URL:https://ws-70ld4xigr7gvgvty.cn-beijing.maas.aliyuncs.com}
+    model: ${RERANK_MODEL:qwen3.7-text-rerank}
+    api-key: ${DASHSCOPE_API_KEY:}
+    top-n: ${RERANK_TOP_N:5}
+    timeout-seconds: ${RERANK_TIMEOUT_SECONDS:30}
+  chat:
+    enabled: ${CHAT_ENABLED:true}
+    base-url: ${CHAT_BASE_URL:https://ws-70ld4xigr7gvgvty.cn-beijing.maas.aliyuncs.com/compatible-mode/v1}
+    model: ${CHAT_MODEL:qwen3.7-flash}
+    api-key: ${DASHSCOPE_API_KEY:}
+    temperature: ${CHAT_TEMPERATURE:0.2}
+    max-tokens: ${CHAT_MAX_TOKENS:1024}
+    timeout-seconds: ${CHAT_TIMEOUT_SECONDS:120}
+    min-score: ${CHAT_MIN_SCORE:0.2}
+    top-k: ${CHAT_TOP_K:5}
+    retrieval-candidates: ${CHAT_RETRIEVAL_CANDIDATES:20}

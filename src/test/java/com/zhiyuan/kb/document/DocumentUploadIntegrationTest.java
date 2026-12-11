@@ -50,7 +50,11 @@ import org.testcontainers.junit.jupiter.Testcontainers;
  * 本机没有 Docker 时整类自动跳过，不影响单元测试。</p>
  */
 @Testcontainers(disabledWithoutDocker = true)
-@SpringBootTest(properties = {"app.oss.enabled=false", "app.embedding.enabled=false"})
+@SpringBootTest(properties = {
+        "app.oss.enabled=false",
+        "app.embedding.enabled=false",
+        "app.rerank.enabled=false",
+        "app.chat.enabled=false"})
 @AutoConfigureMockMvc
 class DocumentUploadIntegrationTest {
 

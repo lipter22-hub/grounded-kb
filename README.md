@@ -9,9 +9,11 @@
 - Java 21 / Spring Boot 3.5.x / Maven
 - PostgreSQL + pgvector（向量检索）
 - 阿里云 OSS（对象存储，保存文档原件）
-- 阿里云百炼 DashScope（Embedding：`qwen3.7-text-embedding`，1024 维）
+- 阿里云百炼 DashScope：
+  - Embedding：`qwen3.7-text-embedding`（1024 维）
+  - Rerank：`qwen3.7-text-rerank`（精排）
+  - LLM：`qwen3.7-flash`（OpenAI 兼容接口，SSE 流式输出）
 - BM25 关键词召回（应用层实现，CJK 单字 + 相邻二元组分词）
-- 后续接入 LLM、Rerank
 - Redis（缓存/限流，后续）
 - Vue 3（最简管理界面，后续）
 
@@ -22,7 +24,7 @@
 - [x] Day 2：文档解析与 Chunk
 - [x] Day 3：Embedding 与向量索引
 - [x] Day 4：向量 + BM25 混合召回（`POST /api/search`，RRF 融合）
-- [ ] Day 5：Rerank、引用溯源、SSE 问答
+- [x] Day 5：Rerank、引用溯源、SSE 问答与拒答
 - [ ] Day 6：评测集与指标
 - [ ] Day 7：限流、异常处理、任务状态
 - [ ] Day 8：最简前端、测试
@@ -117,6 +119,57 @@ curl -X POST http://localhost:8080/api/search -H "Content-Type: application/json
 - 向量召回走 pgvector 余弦距离（`<=>`）；关键词召回为**应用层 BM25**（K1=1.2、B=0.75）。原因是 PostgreSQL 自带全文检索缺少中文分词、`pg_trgm` 对中文区分度不足（实测 `word_similarity` 对无关文本也接近 0.5）；数据规模变大后应换 zhparser 或 Elasticsearch；
 - 融合使用 RRF：`fusedScore = Σ 1/(k + rank)`，默认 `k=60`，按 `fusedScore` 降序、`chunkId` 升序返回。
 
+### 问答接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/chat` | 同步问答：检索 → Rerank → LLM，返回答案与引用列表 |
+| POST | `/api/chat/stream` | SSE 流式问答：逐字输出 `token` 事件，最后 `done` 事件带完整答案与引用 |
+
+```bash
+# 同步：一次请求拿到完整答案与引用
+curl -X POST http://localhost:8080/api/chat -H "Content-Type: application/json" \
+  -d '{"question":"Recall@k 和 MRR 怎么计算","topK":5}'
+
+# 流式：观察事件流
+curl -N -X POST http://localhost:8080/api/chat/stream -H "Content-Type: application/json" \
+  -d '{"question":"部署需要设置哪些环境变量"}'
+```
+
+- 请求字段：`question` 必填（≤500 字）；`topK` 默认 5（夹到 1~10）；
+- 响应字段：`refused`（是否拒答）、`answer`、`citations[]`（`index` 即答案里的 `[n]` 编号，含 `documentName`/`chunkIndex`/`heading`/`content`）、`latencyMs`；
+- 处理链路：向量 + BM25 召回各取 `retrieval-candidates` 条 → RRF 融合 → **Rerank 精排（`qwen3.7-text-rerank`）取 top-k** → 编号 `[1]..[n]` 拼进 prompt → LLM 只允许引用传入编号；
+- **拒答两条路径**：① Rerank 最高分 < `app.chat.min-score`（默认 0.2）或没有候选 → 直接拒答、不调用 LLM；② 模型自己输出拒答文案 → `refused` 归为 true，避免「答了不知道却标记已回答」；
+- SSE 事件协议：
+
+| event | data（JSON） | 说明 |
+|---|---|---|
+| `meta` | `{"refused":false,"citations":[...]}` | 检索/Rerank 完成，前端可先渲染引用来源 |
+| `token` | `{"delta":"回"}` | 答案逐字增量 |
+| `done` | `{"answer":"完整答案","refused":false,"citations":[...],"latencyMs":7487}` | 结束事件 |
+| `error` | `{"message":"..."}` | 生成失败（同样会置 `refused` 兜底） |
+
+> 前端用 `fetch + ReadableStream` 读取即可（原生 `EventSource` 只支持 GET，本项目问答是 POST + JSON 请求体）。
+
+### 问答与 Rerank 配置
+
+```yaml
+app:
+  rerank:
+    enabled: ${RERANK_ENABLED:true}
+    base-url: ${RERANK_BASE_URL:https://ws-70ld4xigr7gvgvty.cn-beijing.maas.aliyuncs.com}  # 工作空间根地址，接口路径代码内拼接
+    model: ${RERANK_MODEL:qwen3.7-text-rerank}
+    top-n: ${RERANK_TOP_N:5}
+  chat:
+    base-url: ${CHAT_BASE_URL:https://ws-70ld4xigr7gvgvty.cn-beijing.maas.aliyuncs.com/compatible-mode/v1}
+    model: ${CHAT_MODEL:qwen3.7-flash}
+    min-score: ${CHAT_MIN_SCORE:0.2}              # 低于该 Rerank 分数直接拒答、不调 LLM
+    top-k: ${CHAT_TOP_K:5}
+    retrieval-candidates: ${CHAT_RETRIEVAL_CANDIDATES:20}
+```
+
+Rerank 使用的是 DashScope 文本排序接口 `/api/v1/services/rerank/text-rerank/text-rerank`（工作空间地址 + 该路径），失败或关闭时自动降级为 RRF 排序结果，不影响问答可用性。
+
 ### 向量化配置
 
 ```yaml
@@ -144,7 +197,8 @@ mvn test
 - 集成测试覆盖完整管道：上传 → 异步解析 → 切块入库 → 向量化 → `EMBEDDED`；坏文件变 `FAILED`、向量化失败回退 `FAILED`、失败后可重试、`EMBEDDED` 文档重解析返回 409；以及路径穿越、空文件 400、不支持类型 415；
 - DashScope Embedding 客户端用 JDK 内置 `HttpServer` 模拟接口，验证分批、顺序、重试与错误处理，不访问外网；
 - 检索测试：分词器/BM25/RRF 单元测试；`@WebMvcTest` 验证检索接口契约；集成测试直插受控向量，验证「向量召回 + 关键词召回 + RRF 融合」的排序与降级（无关键词命中时仍返回向量候选），不依赖外网；
-- 共 71 个测试（69 通过 + 2 个 OSS 冒烟默认跳过）；
+- 问答测试：Rerank/LLM 客户端用 JDK 内置 `HttpServer` 模拟；ChatService 单测覆盖引用编号、prompt 拼装与两条拒答路径；`ChatIntegrationTest` 用真库 + 桩服务覆盖「检索 → Rerank → 引用 → 拒答 → SSE」整条链路；
+- 共 99 个测试（97 通过 + 2 个 OSS 冒烟默认跳过）；
 - 真实 OSS 冒烟测试默认不执行，需显式开启（会真实上传/读取/删除一个临时对象）：
 
 ```bash

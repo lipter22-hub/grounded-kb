@@ -62,16 +62,32 @@ public class RetrievalService {
         int candidates = clamp(request.candidates(), DEFAULT_CANDIDATES, 1, MAX_CANDIDATES);
 
         long startedAt = System.nanoTime();
+        List<FusedChunk> fused = retrieve(query, topK, candidates);
+
+        List<SearchResult> results = fused.stream().map(RetrievalService::toSearchResult).toList();
+        log.debug("检索接口请求完成 query={} topK={} results={} costMs={}",
+                query, topK, results.size(), (System.nanoTime() - startedAt) / 1_000_000);
+        return new SearchResponse(query, results);
+    }
+
+    /**
+     * 执行两路召回 + RRF 融合，返回融合结果（供检索接口与问答链路复用，不对外暴露）。
+     *
+     * @param query      查询文本（调用方保证非空）
+     * @param topK       融合后返回条数
+     * @param candidates 每路召回条数
+     * @return 融合后的切块列表（按融合分降序）
+     */
+    public List<FusedChunk> retrieve(String query, int topK, int candidates) {
+        long startedAt = System.nanoTime();
         float[] queryVector = embeddingClient.embedAll(List.of(query)).get(0);
         List<RetrievedChunk> vectorHits = vectorRetriever.retrieve(queryVector, candidates);
         List<RetrievedChunk> keywordHits = keywordRetriever.retrieve(query, candidates);
         List<FusedChunk> fused = rrfFuser.fuse(vectorHits, keywordHits, topK);
-
-        List<SearchResult> results = fused.stream().map(RetrievalService::toSearchResult).toList();
         log.info("混合召回 query={} topK={} candidates={} vectorHits={} keywordHits={} fused={} costMs={}",
-                query, topK, candidates, vectorHits.size(), keywordHits.size(), results.size(),
+                query, topK, candidates, vectorHits.size(), keywordHits.size(), fused.size(),
                 (System.nanoTime() - startedAt) / 1_000_000);
-        return new SearchResponse(query, results);
+        return fused;
     }
 
     private static SearchResult toSearchResult(FusedChunk chunk) {
