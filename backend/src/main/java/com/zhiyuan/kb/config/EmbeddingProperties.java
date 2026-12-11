@@ -17,13 +17,13 @@ public class EmbeddingProperties {
     /** OpenAI 兼容接口地址（不含 /embeddings）。 */
     private String baseUrl = "https://dashscope.aliyuncs.com/compatible-mode/v1";
 
-    /** 向量模型名。 */
-    private String model = "text-embedding-v3";
+    /** 向量模型名（与 application.yml 保持一致，避免代码默认值与文档悄悄分叉）。 */
+    private String model = "qwen3.7-text-embedding";
 
     /** 向量维度，必须与 document_chunk.embedding 列的 vector(1024) 一致。 */
     private int dimensions = 1024;
 
-    /** 单次请求最多文本条数（DashScope text-embedding-v3 上限 10）。 */
+    /** 单次请求最多文本条数（DashScope 向量接口单次上限 10）。 */
     private int batchSize = 10;
 
     /** API Key（建议由环境变量 DASHSCOPE_API_KEY 注入，不要提交到仓库）。 */

@@ -15,6 +15,7 @@ import com.zhiyuan.kb.document.DocumentStatus;
 import com.zhiyuan.kb.document.dto.DocumentResponse;
 import com.zhiyuan.kb.document.dto.DocumentUploadResponse;
 import com.zhiyuan.kb.document.entity.DocumentEntity;
+import com.zhiyuan.kb.document.mapper.DocumentChunkCount;
 import com.zhiyuan.kb.document.mapper.DocumentChunkMapper;
 import com.zhiyuan.kb.document.mapper.DocumentMapper;
 import com.zhiyuan.kb.storage.FileStorage;
@@ -53,6 +54,7 @@ class DocumentServiceTest {
         });
         chunkMapper = mock(DocumentChunkMapper.class);
         when(chunkMapper.selectCount(any())).thenReturn(0L);
+        when(chunkMapper.countByDocumentIds(any())).thenReturn(List.of());
         fileStorage = mock(FileStorage.class);
         when(fileStorage.store(any(InputStream.class), any(), anyLong(), any()))
                 .thenReturn(STORED_KEY);
@@ -119,7 +121,7 @@ class DocumentServiceTest {
     @Test
     void upload_pathTraversalFileName_sanitized() {
         MockMultipartFile file = new MockMultipartFile(
-                "file", "../../evil.pdf", "application/pdf", "pdf-content".getBytes(StandardCharsets.UTF_8));
+                "file", "../../evil.pdf", "application/pdf", "%PDF-1.7 fake".getBytes(StandardCharsets.UTF_8));
 
         DocumentUploadResponse response = documentService.upload(file);
 
@@ -135,7 +137,7 @@ class DocumentServiceTest {
     void upload_windowsStyleTraversalFileName_sanitized() {
         MockMultipartFile file = new MockMultipartFile(
                 "file", "..\\..\\windows\\system32\\evil.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-                "docx-content".getBytes(StandardCharsets.UTF_8));
+                "PK\u0003\u0004fake docx".getBytes(StandardCharsets.UTF_8));
 
         DocumentUploadResponse response = documentService.upload(file);
 
@@ -173,15 +175,31 @@ class DocumentServiceTest {
     }
 
     @Test
-    void listDocuments_mapsChunkCount() {
+    void upload_fakePdfWithInvalidMagicBytes_rejected() {
+        MockMultipartFile file = new MockMultipartFile(
+                "file", "fake.pdf", "application/pdf", "MZ not a pdf".getBytes(StandardCharsets.UTF_8));
+
+        assertThatThrownBy(() -> documentService.upload(file))
+                .isInstanceOfSatisfying(BusinessException.class, ex -> {
+                    assertThat(ex.getStatus()).isEqualTo(HttpStatus.BAD_REQUEST);
+                    assertThat(ex.getMessage()).contains("文件内容与扩展名不符");
+                });
+        verify(fileStorage, never()).store(any(), any(), anyLong(), any());
+        verify(documentMapper, never()).insert(any(DocumentEntity.class));
+    }
+
+    @Test
+    void listDocuments_mapsChunkCountInOneBatchQuery() {
         when(documentMapper.selectList(any())).thenReturn(List.of(sampleDocument(5L, DocumentStatus.CHUNKED)));
-        when(chunkMapper.selectCount(any())).thenReturn(3L);
+        when(chunkMapper.countByDocumentIds(List.of(5L))).thenReturn(List.of(chunkCount(5L, 3L)));
 
         List<DocumentResponse> documents = documentService.listDocuments();
 
         assertThat(documents).hasSize(1);
         assertThat(documents.get(0).id()).isEqualTo(5L);
         assertThat(documents.get(0).chunkCount()).isEqualTo(3L);
+        verify(chunkMapper).countByDocumentIds(List.of(5L));
+        verify(chunkMapper, never()).selectCount(any());
     }
 
     @Test
@@ -239,8 +257,14 @@ class DocumentServiceTest {
         assertThat(DocumentService.sanitizeFileName("a\u0000b.txt")).isEqualTo("ab.txt");
     }
 
-    private static DocumentEntity sampleDocument(Long id, String status) {
-        DocumentEntity entity = new DocumentEntity();
+    private static DocumentChunkCount chunkCount(Long documentId, Long count) {
+        DocumentChunkCount row = new DocumentChunkCount();
+        row.setDocumentId(documentId);
+        row.setChunkCount(count);
+        return row;
+    }
+
+    private static DocumentEntity sampleDocument(Long id, String status) {        DocumentEntity entity = new DocumentEntity();
         entity.setId(id);
         entity.setOriginalName("sample.md");
         entity.setStorageKey("documents/sample.md");

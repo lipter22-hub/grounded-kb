@@ -19,7 +19,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 
 /**
- * 评测报告接口测试：用临时报告文件验证读写与 404 引导，不依赖真实评测产物。
+ * 评测报告接口测试：用临时报告文件验证读写；外部文件缺失时验证回退到 classpath 报告。
  */
 @WebMvcTest(controllers = EvaluationReportController.class,
         excludeFilters = @org.springframework.context.annotation.ComponentScan.Filter(
@@ -62,9 +62,15 @@ class EvaluationReportControllerTest {
     }
 
     @Test
-    void report_missingFile_returns404WithHint() throws Exception {
+    void report_missingExternalFile_fallsBackToClasspathReport() throws Exception {
         Files.deleteIfExists(REPORT_PATH);
-        mockMvc.perform(get("/api/evaluation/report"))
-                .andExpect(status().isNotFound());
+        MvcResult result = mockMvc.perform(get("/api/evaluation/report"))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        JsonNode body = objectMapper.readTree(result.getResponse().getContentAsByteArray());
+        assertThat(body.path("code").asInt()).isEqualTo(200);
+        // pom 会把 backend/eval/report.json 复制进 classpath，外部文件缺失时应回退到它
+        assertThat(body.path("data").path("questionCount").asInt()).isGreaterThan(0);
     }
 }

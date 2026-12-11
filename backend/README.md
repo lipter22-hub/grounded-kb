@@ -161,16 +161,20 @@ curl -N -X POST http://localhost:8080/api/chat/stream -H "Content-Type: applicat
 app:
   rerank:
     enabled: ${RERANK_ENABLED:true}
-    base-url: ${RERANK_BASE_URL:https://ws-70ld4xigr7gvgvty.cn-beijing.maas.aliyuncs.com}  # 工作空间根地址，接口路径代码内拼接
+    # 默认公共 DashScope 端点；使用个人工作空间网关时用环境变量覆盖（工作空间域名不入库）
+    base-url: ${RERANK_BASE_URL:https://dashscope.aliyuncs.com}
     model: ${RERANK_MODEL:qwen3.7-text-rerank}
     top-n: ${RERANK_TOP_N:5}
   chat:
-    base-url: ${CHAT_BASE_URL:https://ws-70ld4xigr7gvgvty.cn-beijing.maas.aliyuncs.com/compatible-mode/v1}
+    base-url: ${CHAT_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
     model: ${CHAT_MODEL:qwen3.7-flash}
-    min-score: ${CHAT_MIN_SCORE:0.2}              # 低于该 Rerank 分数直接拒答、不调 LLM
+    min-score: ${CHAT_MIN_SCORE:0.2}                # Rerank 最高分低于该值直接拒答、不调 LLM
+    min-vector-score: ${CHAT_MIN_VECTOR_SCORE:0.2} # Rerank 降级时用向量分兜底判断是否拒答
     top-k: ${CHAT_TOP_K:5}
     retrieval-candidates: ${CHAT_RETRIEVAL_CANDIDATES:20}
 ```
+
+工作空间网关地址形如 `https://ws-xxxx.cn-beijing.maas.aliyuncs.com`，用 `CHAT_BASE_URL` / `RERANK_BASE_URL` / `EMBEDDING_BASE_URL` 覆盖默认值（仓库不提交个人工作空间地址）。`app.evaluation.report-path` 默认 `eval/report.json`（相对 backend/ 工作目录），也支持 `classpath:` 前缀；文件不存在时接口自动回退到打包进 jar 的 `eval/report.json`。
 
 Rerank 使用的是 DashScope 文本排序接口 `/api/v1/services/rerank/text-rerank/text-rerank`（工作空间地址 + 该路径），失败或关闭时自动降级为 RRF 排序结果，不影响问答可用性。
 
@@ -179,14 +183,14 @@ Rerank 使用的是 DashScope 文本排序接口 `/api/v1/services/rerank/text-r
 ```yaml
 app:
   embedding:
-    base-url: ${EMBEDDING_BASE_URL:https://ws-70ld4xigr7gvgvty.cn-beijing.maas.aliyuncs.com/compatible-mode/v1}
+    base-url: ${EMBEDDING_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
     model: ${EMBEDDING_MODEL:qwen3.7-text-embedding}
     dimensions: 1024
     batch-size: 10
     api-key: ${DASHSCOPE_API_KEY:}
 ```
 
-- 端点使用阿里云百炼「按量付费」工作空间的 OpenAI 兼容接口，模型 `qwen3.7-text-embedding` 返回 1024 维向量；
+- 默认走 DashScope 公共兼容接口；使用阿里云百炼「按量付费」工作空间网关时用 `EMBEDDING_BASE_URL` 覆盖，模型 `qwen3.7-text-embedding` 返回 1024 维向量；
 - 切换模型/端点只改配置（`EMBEDDING_BASE_URL`、`EMBEDDING_MODEL`）；若维度变化，需要新增 Flyway 迁移调整列并整库重算向量；
 - 向量写入使用 `CAST(? AS vector)`；HNSW 余弦索引见 `V3__add_embedding_metadata.sql`。
 
@@ -259,6 +263,31 @@ mvn test -Dtest=EvaluationTest -Deval.enabled=true
 |---|---|---|
 | GET | `/api/evaluation/report` | 读取 `eval/report.json`（评测测试生成），供前端评测页展示；未生成时 404 并提示生成命令 |
 
+### 代码审查后的加固（Day 8 后）
+
+按「先修正确性问题、再清坏味道」的原则做了一轮自查修复（见提交记录）：
+
+- **限流器内存有上界**：每 64 次请求全量清扫过期 key；活跃 key 超过 1 万时按最近活跃时间淘汰，避免高基数 IP 长期运行吃内存；`keyCount()` 有单测覆盖；
+- **SSE 线程模型收紧**：`chatExecutor` 改为 core8/max16/queue200 + `AbortPolicy`，队列满直接返回「请求过多」而不是占用 Tomcat 线程；客户端断开后通过 `SseEmitter` 回调置位 `clientGone`，停止消费 LLM 流（避免继续计费）；
+- **N+1 与全表扫描**：文档列表的 chunk 数改为一次 `GROUP BY` 批量查询；`/summary` 改为数据库聚合；切块分页改为 Mapper 参数化 `LIMIT/OFFSET`；
+- **Rerank 降级也拒答**：Rerank 未启用/失败时，用向量相似度 `< app.chat.min-vector-score` 兜底拒答，避免无关问题硬答；
+- **检索并行 + 阶段耗时**：向量召回与 BM25 并行执行，日志输出 `embedMs/recallMs/fusionMs` 与 `retrieveMs/llmMs`，为 P95 拆解提供数据；
+- **配置不写死个人工作空间**：yml 默认值改为公共 DashScope 端点，工作空间网关通过环境变量覆盖；`OSS_ENABLED`/`EMBEDDING_ENABLED` 与其他开关风格统一；
+- **上传提前校验文件头**：pdf 校验 `%PDF-`、docx 校验 zip 头，改名的假文件直接 400，不再进解析器；
+- **评测报告接口脱离工作目录**：文件不存在时回退到打包进 classpath 的 `eval/report.json`；
+- **评测脚本清理**：删除死代码；`details.json` 记录每条引用是否被答案实际引用（`cited`）与是否命中标准关键词（`relatedByKeyword`），并输出不匹配明细。
+
+### 已知限制与后续改进
+
+- 评测语料仅 6 篇 / 约 40 chunk，Recall@5 饱和，指标只能做策略横向对比，不能当能力证明（详见上文「结论与局限」）；
+- BM25 为应用层内存实现、每次查询重建索引，文档量大后应换 zhparser / Elasticsearch；
+- 限流为单机内存版，多实例部署需换 Redis；未做全局限流与用户级配额；
+- 前端未用 vue-router（三视图 `v-if` 切换），因此无 SPA 深链刷新问题；后续若加路由需补 fallback；
+- `token_count` 是估算值（CJK 字符 + 拉丁词），非模型真实 token；
+- 多轮会话未实现（V4 已删除未使用的 `qa_session` 预留表）；
+- 未提供 Dockerfile / CI / OpenAPI(Swagger)；监控仅演示级（Actuator 已关闭 `show-details`）；
+- 引用准确率口径为「文档名一致 + 包含标准关键词」，存在指标口径误伤，当前如实记录。
+
 ## 测试
 
 ```bash
@@ -274,7 +303,7 @@ mvn test
 - 可靠性测试：限流器滑动窗口单测、限流 Filter 单测、全局异常处理单测；Testcontainers 集成验证真实 429（含 `Retry-After`）与「启动恢复 PARSING 文档」；
 - 评测报告接口测试：`@WebMvcTest` 用临时 `report.json` 验证读取与 404 提示；
 - 评测测试：`EvaluationTest` 默认跳过（会真实调用 DashScope，约 4~5 分钟），显式开启后自动生成 `eval/report.md`、`eval/report.json`，见「评测」一节；
-- 共 123 个测试（120 通过 + 3 个默认跳过：2 个 OSS 冒烟 + 1 个评测）；
+- 共 131 个测试（128 通过 + 3 个默认跳过：2 个 OSS 冒烟 + 1 个评测）；
 - 真实 OSS 冒烟测试默认不执行，需显式开启（会真实上传/读取/删除一个临时对象）：
 
 ```bash

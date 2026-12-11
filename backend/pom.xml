@@ -97,6 +97,19 @@
     </dependencies>
 
     <build>
+        <resources>
+            <resource>
+                <directory>src/main/resources</directory>
+            </resource>
+            <!-- 评测报告随 jar 打包：部署环境没有 backend/eval/ 工作目录时，报告接口仍可从 classpath 读取 -->
+            <resource>
+                <directory>eval</directory>
+                <targetPath>eval</targetPath>
+                <includes>
+                    <include>report.json</include>
+                </includes>
+            </resource>
+        </resources>
         <plugins>
             <plugin>
                 <groupId>org.springframework.boot</groupId>

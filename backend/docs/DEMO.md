@@ -140,7 +140,7 @@
   {"id": "q01", "question": "部署服务需要哪些环境变量？", "answer_keywords": ["DB_URL", "DB_USER", "DB_PASSWORD"], "relevant_doc": "部署手册.docx", "should_refuse": false}
   ```
 
-## 7. 面试防守（对应 HANDOFF 第 1 节）
+## 7. 面试防守（对应归档的 Day 0-1 交接文档 `docs/archive/HANDOFF-day0-1.md` 第 1 节）
 
 - **为什么这样切 Chunk？** 目标块大小、重叠、按语义边界切的原因；切太碎的召回噪声、切太大的上下文稀释；用评测集验证块大小选择
 - **为什么向量召回不够？** 专有名词/型号/编号类问题 BM25 更稳；向量对同义表达更好；混合召回 + RRF 融合的收益有数据

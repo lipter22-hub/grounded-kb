@@ -30,7 +30,8 @@ management:
         include: health,info
   endpoint:
     health:
-      show-details: always
+      # 不向匿名访问者暴露数据源/磁盘等健康细节（Actuator 默认也不展示，这里显式收紧）
+      show-details: never
 
 app:
   chunk:
@@ -38,37 +39,43 @@ app:
     overlap-chars: 50
     min-chars: 30
   oss:
-    enabled: true
-    endpoint: https://oss-cn-beijing.aliyuncs.com
-    bucket: grounded-kb
+    enabled: ${OSS_ENABLED:true}
+    endpoint: ${OSS_ENDPOINT:https://oss-cn-beijing.aliyuncs.com}
+    bucket: ${OSS_BUCKET:grounded-kb}
     access-key-id: ${ALIYUN_OSS_ACCESS_KEY_ID:}
     access-key-secret: ${ALIYUN_OSS_ACCESS_KEY_SECRET:}
     key-prefix: documents/
   embedding:
-    enabled: true
-    # 阿里云百炼「按量付费」工作空间端点（OpenAI 兼容）；可用环境变量覆盖
-    base-url: ${EMBEDDING_BASE_URL:https://ws-70ld4xigr7gvgvty.cn-beijing.maas.aliyuncs.com/compatible-mode/v1}
+    enabled: ${EMBEDDING_ENABLED:true}
+    # 默认公共 DashScope 端点；个人「按量付费工作空间」端点请用环境变量 EMBEDDING_BASE_URL
+    # 或本地 local profile 覆盖，不要把个人工作空间域名提交进仓库。
+    base-url: ${EMBEDDING_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
     model: ${EMBEDDING_MODEL:qwen3.7-text-embedding}
     dimensions: 1024
     batch-size: 10
     api-key: ${DASHSCOPE_API_KEY:}
   rerank:
     enabled: ${RERANK_ENABLED:true}
-    # DashScope 文本排序服务：工作空间根地址，接口路径在代码中拼接 /api/v1/services/rerank/text-rerank/text-rerank
-    base-url: ${RERANK_BASE_URL:https://ws-70ld4xigr7gvgvty.cn-beijing.maas.aliyuncs.com}
+    # DashScope 文本排序服务根地址（接口路径在代码中拼接 /api/v1/services/rerank/text-rerank/text-rerank）；
+    # 工作空间端点同样建议用环境变量覆盖。
+    base-url: ${RERANK_BASE_URL:https://dashscope.aliyuncs.com}
     model: ${RERANK_MODEL:qwen3.7-text-rerank}
     api-key: ${DASHSCOPE_API_KEY:}
     top-n: ${RERANK_TOP_N:5}
     timeout-seconds: ${RERANK_TIMEOUT_SECONDS:30}
   chat:
     enabled: ${CHAT_ENABLED:true}
-    base-url: ${CHAT_BASE_URL:https://ws-70ld4xigr7gvgvty.cn-beijing.maas.aliyuncs.com/compatible-mode/v1}
+    # OpenAI 兼容接口地址（不含 /chat/completions）；工作空间端点用环境变量覆盖。
+    base-url: ${CHAT_BASE_URL:https://dashscope.aliyuncs.com/compatible-mode/v1}
     model: ${CHAT_MODEL:qwen3.7-flash}
     api-key: ${DASHSCOPE_API_KEY:}
     temperature: ${CHAT_TEMPERATURE:0.2}
     max-tokens: ${CHAT_MAX_TOKENS:1024}
     timeout-seconds: ${CHAT_TIMEOUT_SECONDS:120}
+    # rerank 生效时的拒答阈值（rerank 相关性分）
     min-score: ${CHAT_MIN_SCORE:0.2}
+    # rerank 降级时的拒答阈值（向量余弦相似度），避免降级后对无关问题硬答
+    min-vector-score: ${CHAT_MIN_VECTOR_SCORE:0.2}
     top-k: ${CHAT_TOP_K:5}
     retrieval-candidates: ${CHAT_RETRIEVAL_CANDIDATES:20}
   rate-limit:
@@ -77,3 +84,7 @@ app:
     window-seconds: ${RATE_LIMIT_WINDOW_SECONDS:60}
     default-limit: ${RATE_LIMIT_DEFAULT_LIMIT:120}
     chat-limit: ${RATE_LIMIT_CHAT_LIMIT:20}
+  evaluation:
+    # 评测报告 JSON 路径：默认相对 backend/ 工作目录；打成 jar 部署时用 EVAL_REPORT_PATH
+    # 指向绝对路径，或改为 classpath: 前缀读取打包进 classpath 的报告。
+    report-path: ${EVAL_REPORT_PATH:eval/report.json}

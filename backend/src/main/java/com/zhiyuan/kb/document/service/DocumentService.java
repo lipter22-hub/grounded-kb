@@ -10,11 +10,14 @@ import com.zhiyuan.kb.document.dto.DocumentStatusSummary;
 import com.zhiyuan.kb.document.dto.DocumentUploadResponse;
 import com.zhiyuan.kb.document.entity.DocumentChunkEntity;
 import com.zhiyuan.kb.document.entity.DocumentEntity;
+import com.zhiyuan.kb.document.mapper.DocumentChunkCount;
 import com.zhiyuan.kb.document.mapper.DocumentChunkMapper;
 import com.zhiyuan.kb.document.mapper.DocumentMapper;
+import com.zhiyuan.kb.document.mapper.DocumentStatusCount;
 import com.zhiyuan.kb.storage.FileStorage;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -82,6 +85,8 @@ public class DocumentService {
             throw new BusinessException(HttpStatus.UNSUPPORTED_MEDIA_TYPE,
                     "不支持的文件类型，仅支持 pdf、docx、txt、md");
         }
+        // 扩展名只是第一道校验：把 .exe 改名成 .pdf 的文件在这里提前拦截，避免进解析器后才失败
+        validateMagicBytes(file, extension);
 
         String key = null;                          // 只有 store 成功后才非 null
         try (InputStream in = file.getInputStream()) {
@@ -116,12 +121,16 @@ public class DocumentService {
         }
     }
 
-    /** 文档列表，按上传时间倒序（id 倒序）。 */
+    /** 文档列表，按上传时间倒序（id 倒序）；切块数一次批量查询，避免逐文档 count 的 N+1。 */
     public List<DocumentResponse> listDocuments() {
-        return documentMapper.selectList(Wrappers.<DocumentEntity>lambdaQuery()
-                        .orderByDesc(DocumentEntity::getId))
-                .stream()
-                .map(this::toResponse)
+        List<DocumentEntity> rows = documentMapper.selectList(Wrappers.<DocumentEntity>lambdaQuery()
+                .orderByDesc(DocumentEntity::getId));
+        if (rows.isEmpty()) {
+            return List.of();
+        }
+        Map<Long, Long> chunkCounts = loadChunkCounts(rows.stream().map(DocumentEntity::getId).toList());
+        return rows.stream()
+                .map(row -> toResponse(row, chunkCounts.getOrDefault(row.getId(), 0L)))
                 .toList();
     }
 
@@ -149,10 +158,7 @@ public class DocumentService {
         long total = chunkMapper.selectCount(Wrappers.<DocumentChunkEntity>lambdaQuery()
                 .eq(DocumentChunkEntity::getDocumentId, id));
         int totalPages = (int) ((total + size - 1) / size);
-        List<DocumentChunkEntity> rows = chunkMapper.selectList(Wrappers.<DocumentChunkEntity>lambdaQuery()
-                .eq(DocumentChunkEntity::getDocumentId, id)
-                .orderByAsc(DocumentChunkEntity::getChunkIndex)
-                .last("LIMIT " + size + " OFFSET " + (long) (page - 1) * size));
+        List<DocumentChunkEntity> rows = chunkMapper.selectPageChunks(id, size, (long) (page - 1) * size);
         List<DocumentChunkResponse> items = rows.stream()
                 .map(row -> new DocumentChunkResponse(row.getDocumentId(), row.getChunkIndex(),
                         row.getContent(), row.getTokenCount(), row.getMetadata()))
@@ -180,17 +186,18 @@ public class DocumentService {
      * @return 总数 + 按固定状态顺序的计数
      */
     public DocumentStatusSummary summary() {
-        List<DocumentEntity> rows = documentMapper.selectList(Wrappers.<DocumentEntity>lambdaQuery()
-                .select(DocumentEntity::getStatus));
         Map<String, Long> byStatus = new LinkedHashMap<>();
         for (String status : List.of(DocumentStatus.UPLOADED, DocumentStatus.PARSING,
                 DocumentStatus.CHUNKED, DocumentStatus.EMBEDDED, DocumentStatus.FAILED)) {
             byStatus.put(status, 0L);
         }
-        for (DocumentEntity row : rows) {
-            byStatus.merge(row.getStatus(), 1L, Long::sum);
+        long total = 0L;
+        // GROUP BY 在数据库里聚合，不把全表状态拉进内存
+        for (DocumentStatusCount row : documentMapper.countByStatus()) {
+            byStatus.put(row.getStatus(), row.getAmount());
+            total += row.getAmount();
         }
-        return new DocumentStatusSummary(rows.size(), byStatus);
+        return new DocumentStatusSummary(total, byStatus);
     }
 
     private DocumentEntity requireDocument(Long id) {
@@ -204,9 +211,51 @@ public class DocumentService {
     private DocumentResponse toResponse(DocumentEntity document) {
         Long chunkCount = chunkMapper.selectCount(Wrappers.<DocumentChunkEntity>lambdaQuery()
                 .eq(DocumentChunkEntity::getDocumentId, document.getId()));
+        return toResponse(document, chunkCount == null ? 0L : chunkCount);
+    }
+
+    private DocumentResponse toResponse(DocumentEntity document, long chunkCount) {
         return new DocumentResponse(document.getId(), document.getOriginalName(),
                 document.getContentType(), document.getSizeBytes(), document.getStatus(),
                 document.getErrorMessage(), chunkCount, document.getCreatedAt());
+    }
+
+    /** 批量查询文档切块数，返回「文档 ID → 切块数」映射。 */
+    private Map<Long, Long> loadChunkCounts(List<Long> documentIds) {
+        Map<Long, Long> counts = new HashMap<>();
+        for (DocumentChunkCount row : chunkMapper.countByDocumentIds(documentIds)) {
+            counts.put(row.getDocumentId(), row.getChunkCount());
+        }
+        return counts;
+    }
+
+    /**
+     * 校验文件头与扩展名是否匹配：pdf 必须以 {@code %PDF-} 开头，docx 必须是 zip 容器（{@code PK\x03\x04}）。
+     * 只拦截明显改名的文件；txt/md 是纯文本，不做格式校验。
+     */
+    private static void validateMagicBytes(MultipartFile file, String extension) {
+        if (!"pdf".equals(extension) && !"docx".equals(extension)) {
+            return;
+        }
+        byte[] head;
+        try (InputStream in = file.getInputStream()) {
+            head = in.readNBytes(8);
+        } catch (IOException e) {
+            throw new BusinessException(HttpStatus.INTERNAL_SERVER_ERROR, "文件读取失败，请稍后重试");
+        }
+        if ("pdf".equals(extension)) {
+            boolean validPdf = head.length >= 5
+                    && head[0] == '%' && head[1] == 'P' && head[2] == 'D' && head[3] == 'F' && head[4] == '-';
+            if (!validPdf) {
+                throw new BusinessException(HttpStatus.BAD_REQUEST, "文件内容与扩展名不符（不是有效的 pdf 文件）");
+            }
+            return;
+        }
+        boolean validZip = head.length >= 4
+                && head[0] == 'P' && head[1] == 'K' && head[2] == 3 && head[3] == 4;
+        if (!validZip) {
+            throw new BusinessException(HttpStatus.BAD_REQUEST, "文件内容与扩展名不符（不是有效的 docx 文件）");
+        }
     }
 
     private void deleteQuietly(String key) {

@@ -56,7 +56,7 @@ mvn test -Dtest=EvaluationTest -Deval.enabled=true        # 真实评测，生�
 - 前端说明：[`frontend/README.md`](frontend/README.md)
 - 5 分钟演示脚本与每日验收：[`backend/docs/DEMO.md`](backend/docs/DEMO.md)
 - 面试问题准备清单：[`backend/docs/INTERVIEW.md`](backend/docs/INTERVIEW.md)
-- 需求交接文档：[`backend/HANDOFF.md`](backend/HANDOFF.md)
+- 需求交接文档（Day 0-1，已归档）：[`backend/docs/archive/HANDOFF-day0-1.md`](backend/docs/archive/HANDOFF-day0-1.md)
 
 ## 结构约定
 

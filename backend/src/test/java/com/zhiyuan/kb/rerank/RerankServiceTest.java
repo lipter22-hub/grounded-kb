@@ -4,88 +4,116 @@ import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyList;
 import static org.mockito.ArgumentMatchers.anyString;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
+import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
-import com.zhiyuan.kb.config.ChatProperties;
+import com.zhiyuan.kb.config.RerankProperties;
 import com.zhiyuan.kb.retrieval.model.FusedChunk;
 import com.zhiyuan.kb.retrieval.model.RetrievedChunk;
 import java.util.List;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
 
 /**
- * RerankService 单元测试：验证精排生效、未启用/失败时降级为 RRF 顺序。
+ * RerankService 单元测试：验证客户端排序、无客户端/客户端失败时的降级、候选数量与默认 topN。
  */
 class RerankServiceTest {
 
+    private RerankClient rerankClient;
+    private RerankService rerankService;
+
+    @BeforeEach
+    void setUp() {
+        rerankClient = mock(RerankClient.class);
+        RerankProperties properties = new RerankProperties();
+        properties.setTopN(5);
+        rerankService = new RerankService(provider(rerankClient), properties);
+    }
+
     @Test
     void rerank_appliesClientOrdering() {
-        RerankClient client = mock(RerankClient.class);
-        when(client.rerank(anyString(), anyList(), anyInt()))
-                .thenReturn(List.of(new RerankHit(1, 0.9), new RerankHit(0, 0.4)));
-        RerankService service = new RerankService(provider(client), chatProperties(5));
+        FusedChunk first = fused(1L, "文档一");
+        FusedChunk second = fused(2L, "文档二");
+        when(rerankClient.rerank(anyString(), anyList(), anyInt()))
+                .thenReturn(List.of(new RerankHit(1, 0.95), new RerankHit(0, 0.30)));
 
-        List<RerankedChunk> result = service.rerank("问题", List.of(fused(1L, "A"), fused(2L, "B")), 2);
+        List<RerankedChunk> reranked = rerankService.rerank("问题", List.of(first, second), 2);
 
-        assertThat(result).hasSize(2);
-        assertThat(result.get(0).getChunk().getChunkId()).isEqualTo(2L);
-        assertThat(result.get(0).getScore()).isEqualTo(0.9);
-        assertThat(result.get(0).isRerankApplied()).isTrue();
-        assertThat(result.get(0).getRank()).isEqualTo(1);
-        assertThat(result.get(1).getRank()).isEqualTo(2);
-    }
-
-    @Test
-    void rerank_noClient_passthroughRrfOrder() {
-        RerankService service = new RerankService(provider(null), chatProperties(5));
-        List<FusedChunk> candidates = List.of(
-                fusedWithScore(1L, "A", 0.032),
-                fusedWithScore(2L, "B", 0.020));
-
-        List<RerankedChunk> result = service.rerank("问题", candidates, 1);
-
-        assertThat(result).hasSize(1);
-        assertThat(result.get(0).getChunk().getChunkId()).isEqualTo(1L);
-        assertThat(result.get(0).isRerankApplied()).isFalse();
-        assertThat(result.get(0).getScore()).isEqualTo(0.032);
-    }
-
-    @Test
-    void rerank_clientFailure_degradesToPassthrough() {
-        RerankClient client = mock(RerankClient.class);
-        when(client.rerank(anyString(), anyList(), anyInt())).thenThrow(new RerankException("HTTP 500"));
-        RerankService service = new RerankService(provider(client), chatProperties(5));
-
-        List<RerankedChunk> result = service.rerank("问题", List.of(fused(1L, "A"), fused(2L, "B")), 2);
-
-        assertThat(result).hasSize(2);
-        assertThat(result).allSatisfy(ranked -> assertThat(ranked.isRerankApplied()).isFalse());
+        assertThat(reranked).hasSize(2);
+        assertThat(reranked.get(0).getChunk().getChunkId()).isEqualTo(2L);
+        assertThat(reranked.get(0).getScore()).isEqualTo(0.95);
+        assertThat(reranked.get(0).getRank()).isEqualTo(1);
+        assertThat(reranked.get(0).isRerankApplied()).isTrue();
+        assertThat(reranked.get(1).getChunk().getChunkId()).isEqualTo(1L);
+        assertThat(reranked.get(1).getRank()).isEqualTo(2);
     }
 
     @Test
     void rerank_emptyCandidates_returnsEmpty() {
-        RerankService service = new RerankService(provider(null), chatProperties(5));
+        assertThat(rerankService.rerank("问题", List.of(), 5)).isEmpty();
+        verifyNoInteractions(rerankClient);
+    }
 
-        assertThat(service.rerank("问题", List.of(), 5)).isEmpty();
+    @Test
+    void rerank_noClient_fallsBackToRrfOrder() {
+        RerankService serviceWithoutClient = new RerankService(provider(null), new RerankProperties());
+        FusedChunk first = fused(1L, "文档一");
+        FusedChunk second = fused(2L, "文档二");
+
+        List<RerankedChunk> reranked = serviceWithoutClient.rerank("问题", List.of(first, second), 5);
+
+        assertThat(reranked).hasSize(2);
+        assertThat(reranked.get(0).getChunk().getChunkId()).isEqualTo(1L);
+        assertThat(reranked.get(0).getScore()).isEqualTo(first.getFusedScore());
+        assertThat(reranked.get(0).isRerankApplied()).isFalse();
+    }
+
+    @Test
+    void rerank_clientFailure_fallsBackToRrfOrder() {
+        FusedChunk first = fused(1L, "文档一");
+        FusedChunk second = fused(2L, "文档二");
+        doThrow(new RerankException("rerank 服务不可用"))
+                .when(rerankClient).rerank(anyString(), anyList(), anyInt());
+
+        List<RerankedChunk> reranked = rerankService.rerank("问题", List.of(first, second), 5);
+
+        assertThat(reranked).hasSize(2);
+        assertThat(reranked.get(0).getChunk().getChunkId()).isEqualTo(1L);
+        assertThat(reranked.get(0).isRerankApplied()).isFalse();
+    }
+
+    @Test
+    void rerank_clientResultLimitedToRequestedTopN() {
+        FusedChunk first = fused(1L, "文档一");
+        FusedChunk second = fused(2L, "文档二");
+        when(rerankClient.rerank(anyString(), anyList(), anyInt()))
+                .thenReturn(List.of(new RerankHit(0, 0.9), new RerankHit(1, 0.8)));
+
+        List<RerankedChunk> reranked = rerankService.rerank("问题", List.of(first, second), 1);
+
+        assertThat(reranked).hasSize(1);
+        assertThat(reranked.get(0).getChunk().getChunkId()).isEqualTo(1L);
+    }
+
+    @Test
+    void rerank_usesDefaultTopNFromProperties() {
+        List<FusedChunk> candidates = java.util.stream.IntStream.rangeClosed(1, 6)
+                .mapToObj(id -> fused(id, "文档" + id))
+                .toList();
+        when(rerankClient.rerank(anyString(), anyList(), anyInt()))
+                .thenReturn(List.of(new RerankHit(0, 0.9)));
+
+        rerankService.rerank("问题", candidates, 0);
+
+        verify(rerankClient).rerank(anyString(), anyList(), eq(5));
     }
 
     // ---------------------------------------------------------------- helpers
-
-    @SuppressWarnings("unchecked")
-    private static ObjectProvider<RerankClient> provider(RerankClient client) {
-        ObjectProvider<RerankClient> provider = mock(ObjectProvider.class);
-        when(provider.getIfAvailable()).thenReturn(client);
-        return provider;
-    }
-
-    private static ChatProperties chatProperties(int topK) {
-        ChatProperties properties = new ChatProperties();
-        properties.setTopK(topK);
-        properties.setMinScore(0.2);
-        properties.setRetrievalCandidates(20);
-        return properties;
-    }
 
     private static FusedChunk fused(long chunkId, String documentName) {
         RetrievedChunk retrieved = new RetrievedChunk();
@@ -94,15 +122,19 @@ class RerankServiceTest {
         retrieved.setDocumentName(documentName);
         retrieved.setChunkIndex(0);
         retrieved.setHeading("标题");
-        retrieved.setContent("内容-" + documentName);
+        retrieved.setContent("内容");
         retrieved.setScore(0.5);
-        retrieved.setRank(1);
-        return new FusedChunk(retrieved);
+        retrieved.setRank((int) chunkId);
+        FusedChunk chunk = new FusedChunk(retrieved);
+        chunk.addVector(retrieved.getRank(), 0.5, 0.02);
+        chunk.addKeyword(retrieved.getRank(), 0.5, 0.01);
+        return chunk;
     }
 
-    private static FusedChunk fusedWithScore(long chunkId, String documentName, double fusedScore) {
-        FusedChunk chunk = fused(chunkId, documentName);
-        chunk.addVector(1, 0.5, fusedScore);
-        return chunk;
+    @SuppressWarnings("unchecked")
+    private static ObjectProvider<RerankClient> provider(RerankClient client) {
+        ObjectProvider<RerankClient> provider = mock(ObjectProvider.class);
+        when(provider.getIfAvailable()).thenReturn(client);
+        return provider;
     }
 }

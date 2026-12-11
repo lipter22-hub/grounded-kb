@@ -8,10 +8,13 @@ import com.zhiyuan.kb.rerank.RerankedChunk;
 import com.zhiyuan.kb.retrieval.RetrievalService;
 import com.zhiyuan.kb.retrieval.model.FusedChunk;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.atomic.AtomicBoolean;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Qualifier;
@@ -25,8 +28,8 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 /**
  * RAG 问答服务：召回 → Rerank → 引用组装 → 大模型生成（支持同步与 SSE 流式）。
  *
- * <p>拒答策略：Rerank 最高相关度低于阈值、或没有任何候选时，不调用大模型，直接返回固定拒答文案，
- * 避免模型在没有依据时编造答案。</p>
+ * <p>拒答策略：Rerank 生效时看 rerank 最高相关度；Rerank 降级时退回看向量余弦相似度，
+ * 低于阈值或没有任何候选时直接返回固定拒答文案，不调用大模型，避免模型在没有依据时编造答案。</p>
  */
 @Service
 @ConditionalOnProperty(prefix = "app.chat", name = "enabled", havingValue = "true", matchIfMissing = true)
@@ -87,17 +90,23 @@ public class ChatService {
     public ChatResponse ask(String rawQuestion, Integer topK) {
         long startedAt = System.nanoTime();
         String question = validateQuestion(rawQuestion);
+        long retrieveStart = System.nanoTime();
         List<RerankedChunk> reranked = retrieve(question, topK);
+        long retrieveMs = elapsedMillis(retrieveStart);
         List<ChatCitation> citations = buildCitations(reranked);
         if (shouldRefuse(reranked)) {
-            log.info("问答拒答 question={} topScore={}", question, topScore(reranked));
-            return new ChatResponse(question, true, REFUSAL_ANSWER, citations, elapsedMillis(startedAt));
+            long latency = elapsedMillis(startedAt);
+            log.info("问答拒答 question={} topScore={} citations={} retrieveMs={} latencyMs={}",
+                    question, topScore(reranked), citations.size(), retrieveMs, latency);
+            return new ChatResponse(question, true, REFUSAL_ANSWER, citations, latency);
         }
+        long llmStart = System.nanoTime();
         String answer = llmClient.complete(SYSTEM_PROMPT, buildUserPrompt(question, citations));
+        long llmMs = elapsedMillis(llmStart);
         long latency = elapsedMillis(startedAt);
         boolean refused = isRefusalText(answer);
-        log.info("问答完成 question={} refused={} citations={} latencyMs={}",
-                question, refused, citations.size(), latency);
+        log.info("问答完成 question={} refused={} citations={} retrieveMs={} llmMs={} latencyMs={}",
+                question, refused, citations.size(), retrieveMs, llmMs, latency);
         return new ChatResponse(question, refused, answer, citations, latency);
     }
 
@@ -105,7 +114,7 @@ public class ChatService {
      * 流式问答：返回 SSE 连接，异步推送 meta/token/done 事件。
      *
      * <p>事件协议：meta（拒答标记 + 引用列表）→ token（增量文本，多条）→ done（完整答案与耗时）；
-     * 失败时推送 error 事件。</p>
+     * 失败时推送 error 事件。客户端断开后通过 {@code clientGone} 标记尽快停止消费模型流，避免继续计费。</p>
      *
      * @param rawQuestion 用户问题
      * @param topK        引用条数（可选）
@@ -114,40 +123,67 @@ public class ChatService {
     public SseEmitter stream(String rawQuestion, Integer topK) {
         String question = validateQuestion(rawQuestion);
         SseEmitter emitter = new SseEmitter(SSE_TIMEOUT_MILLIS);
-        emitter.onTimeout(emitter::complete);
-        emitter.onError(error -> log.debug("SSE 连接异常：{}", error.getMessage()));
-        chatExecutor.execute(() -> doStream(emitter, question, topK));
+        AtomicBoolean clientGone = new AtomicBoolean(false);
+        emitter.onCompletion(() -> clientGone.set(true));
+        emitter.onTimeout(() -> {
+            clientGone.set(true);
+            emitter.complete();
+        });
+        emitter.onError(error -> clientGone.set(true));
+        try {
+            chatExecutor.execute(() -> doStream(emitter, question, topK, clientGone));
+        } catch (RejectedExecutionException e) {
+            log.warn("SSE 线程池已满，拒绝问答请求 question={}", question);
+            sendQuietly(emitter, "error", Map.of("message", "当前问答请求过多，请稍后重试"));
+            emitter.complete();
+        }
         return emitter;
     }
 
-    private void doStream(SseEmitter emitter, String question, Integer topK) {
+    private void doStream(SseEmitter emitter, String question, Integer topK, AtomicBoolean clientGone) {
         long startedAt = System.nanoTime();
         try {
+            long retrieveStart = System.nanoTime();
             List<RerankedChunk> reranked = retrieve(question, topK);
+            long retrieveMs = elapsedMillis(retrieveStart);
             List<ChatCitation> citations = buildCitations(reranked);
             boolean refused = shouldRefuse(reranked);
+            if (clientGone.get()) {
+                log.info("客户端在检索完成前已断开，跳过生成 question={}", question);
+                emitter.complete();
+                return;
+            }
             sendEvent(emitter, "meta", Map.of("refused", refused, "citations", citations));
 
             StringBuilder answer = new StringBuilder();
+            long llmStart = System.nanoTime();
             if (refused) {
                 answer.append(REFUSAL_ANSWER);
-                sendEvent(emitter, "token", Map.of("delta", REFUSAL_ANSWER));
+                sendQuietly(emitter, "token", Map.of("delta", REFUSAL_ANSWER));
             } else {
                 llmClient.stream(SYSTEM_PROMPT, buildUserPrompt(question, citations), delta -> {
+                    if (clientGone.get()) {
+                        throw new IllegalStateException("客户端已断开，停止生成");
+                    }
                     answer.append(delta);
                     sendQuietly(emitter, "token", Map.of("delta", delta));
                 });
             }
+            long llmMs = elapsedMillis(llmStart);
             String fullAnswer = answer.toString();
             boolean finalRefused = refused || isRefusalText(fullAnswer);
             long latency = elapsedMillis(startedAt);
             sendEvent(emitter, "done", donePayload(fullAnswer, finalRefused, citations, latency));
             emitter.complete();
-            log.info("SSE 问答完成 question={} refused={} citations={} latencyMs={}",
-                    question, finalRefused, citations.size(), latency);
+            log.info("SSE 问答完成 question={} refused={} citations={} retrieveMs={} llmMs={} latencyMs={}",
+                    question, finalRefused, citations.size(), retrieveMs, llmMs, latency);
         } catch (Exception e) {
-            log.error("SSE 问答失败 question={}", question, e);
-            sendQuietly(emitter, "error", Map.of("message", userMessage(e)));
+            if (clientGone.get()) {
+                log.info("客户端已断开，已中止生成 question={} elapsedMs={}", question, elapsedMillis(startedAt));
+            } else {
+                log.error("SSE 问答失败 question={}", question, e);
+                sendQuietly(emitter, "error", Map.of("message", userMessage(e)));
+            }
             emitter.complete();
         }
     }
@@ -162,7 +198,7 @@ public class ChatService {
 
     private static List<ChatCitation> buildCitations(List<RerankedChunk> reranked) {
         int index = 1;
-        List<ChatCitation> citations = new java.util.ArrayList<>(reranked.size());
+        List<ChatCitation> citations = new ArrayList<>(reranked.size());
         for (RerankedChunk ranked : reranked) {
             FusedChunk chunk = ranked.getChunk();
             citations.add(new ChatCitation(index++, chunk.getChunkId(), chunk.getDocumentId(),
@@ -186,12 +222,20 @@ public class ChatService {
         return prompt.toString();
     }
 
+    /**
+     * 两条拒答路径：Rerank 生效时看 rerank 分数；Rerank 降级时退回看向量余弦相似度。
+     * 两种分数的量纲不同，不能混用同一个阈值。
+     */
     private boolean shouldRefuse(List<RerankedChunk> reranked) {
         if (reranked.isEmpty()) {
             return true;
         }
         RerankedChunk top = reranked.get(0);
-        return top.isRerankApplied() && top.getScore() < chatProperties.getMinScore();
+        if (top.isRerankApplied()) {
+            return top.getScore() < chatProperties.getMinScore();
+        }
+        Double vectorScore = top.getChunk().getVectorScore();
+        return vectorScore == null || vectorScore < chatProperties.getMinVectorScore();
     }
 
     private static double topScore(List<RerankedChunk> reranked) {

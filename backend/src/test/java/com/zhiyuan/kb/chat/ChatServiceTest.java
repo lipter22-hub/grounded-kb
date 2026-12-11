@@ -148,7 +148,41 @@ class ChatServiceTest {
         verify(rerankService).rerank(anyString(), anyList(), eq(10));
     }
 
+    @Test
+    void ask_rerankDisabled_lowVectorScore_refusesWithoutCallingLlm() {
+        FusedChunk chunk = fusedWithVector(1L, "文档.md", "无关内容", 0.15);
+        when(retrievalService.retrieve(anyString(), anyInt(), anyInt())).thenReturn(List.of(chunk));
+        when(rerankService.rerank(anyString(), anyList(), anyInt()))
+                .thenReturn(List.of(new RerankedChunk(chunk, 0.02, 1, false)));
+
+        ChatResponse response = chatService.ask("今天天气怎么样", null);
+
+        assertThat(response.refused()).isTrue();
+        assertThat(response.answer()).isEqualTo(ChatService.REFUSAL_ANSWER);
+        verifyNoInteractions(llmClient);
+    }
+
+    @Test
+    void ask_rerankDisabled_highVectorScore_callsLlm() {
+        FusedChunk chunk = fusedWithVector(1L, "文档.md", "召回相关内容", 0.75);
+        when(retrievalService.retrieve(anyString(), anyInt(), anyInt())).thenReturn(List.of(chunk));
+        when(rerankService.rerank(anyString(), anyList(), anyInt()))
+                .thenReturn(List.of(new RerankedChunk(chunk, 0.02, 1, false)));
+        when(llmClient.complete(anyString(), anyString())).thenReturn("答案[1]");
+
+        ChatResponse response = chatService.ask("召回怎么算", null);
+
+        assertThat(response.refused()).isFalse();
+        verify(llmClient).complete(anyString(), anyString());
+    }
+
     // ---------------------------------------------------------------- helpers
+
+    private static FusedChunk fusedWithVector(long chunkId, String documentName, String content, double vectorScore) {
+        FusedChunk chunk = fused(chunkId, documentName, content);
+        chunk.addVector(1, vectorScore, 0.02);
+        return chunk;
+    }
 
     private static FusedChunk fused(long chunkId, String documentName, String content) {
         RetrievedChunk retrieved = new RetrievedChunk();

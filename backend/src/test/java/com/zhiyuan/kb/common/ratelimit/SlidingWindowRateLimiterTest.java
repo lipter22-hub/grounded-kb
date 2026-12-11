@@ -60,6 +60,34 @@ class SlidingWindowRateLimiterTest {
         }
     }
 
+    @Test
+    void removesStaleKeysDuringPeriodicCleanup() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"));
+        SlidingWindowRateLimiter limiter = new SlidingWindowRateLimiter(clock);
+        for (int i = 0; i < 400; i++) {
+            assertThat(limiter.tryAcquire("old-" + i, 1, WINDOW)).isTrue();
+        }
+
+        clock.advance(Duration.ofSeconds(61));
+        for (int i = 0; i < 400; i++) {
+            assertThat(limiter.tryAcquire("new-" + i, 1, WINDOW)).isTrue();
+        }
+
+        // 周期清扫会删掉已过期且无时间戳的旧 key，内存不会随历史 IP 单调增长
+        assertThat(limiter.keyCount()).isLessThanOrEqualTo(410);
+    }
+
+    @Test
+    void capsKeyCountWhenCardinalityIsHigh() {
+        MutableClock clock = new MutableClock(Instant.parse("2026-01-01T00:00:00Z"));
+        SlidingWindowRateLimiter limiter = new SlidingWindowRateLimiter(clock);
+        for (int i = 0; i < 10_100; i++) {
+            assertThat(limiter.tryAcquire("ip-" + i, 1, WINDOW)).isTrue();
+        }
+
+        assertThat(limiter.keyCount()).isLessThanOrEqualTo(10_000 + 64);
+    }
+
     /** 可手动拨动的时钟，用于模拟窗口滑动。 */
     static final class MutableClock extends Clock {
 

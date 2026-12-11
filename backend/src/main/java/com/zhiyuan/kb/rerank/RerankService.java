@@ -1,6 +1,6 @@
 package com.zhiyuan.kb.rerank;
 
-import com.zhiyuan.kb.config.ChatProperties;
+import com.zhiyuan.kb.config.RerankProperties;
 import com.zhiyuan.kb.retrieval.model.FusedChunk;
 import java.util.ArrayList;
 import java.util.List;
@@ -21,12 +21,12 @@ public class RerankService {
     private static final Logger log = LoggerFactory.getLogger(RerankService.class);
 
     private final ObjectProvider<RerankClient> rerankClientProvider;
-    private final ChatProperties chatProperties;
+    private final RerankProperties rerankProperties;
 
     public RerankService(ObjectProvider<RerankClient> rerankClientProvider,
-                         ChatProperties chatProperties) {
+                         RerankProperties rerankProperties) {
         this.rerankClientProvider = rerankClientProvider;
-        this.chatProperties = chatProperties;
+        this.rerankProperties = rerankProperties;
     }
 
     /**
@@ -34,14 +34,14 @@ public class RerankService {
      *
      * @param query      用户查询
      * @param candidates RRF 融合后的候选（按融合分降序）
-     * @param topN       最终保留条数；非正数时取配置默认值
+     * @param topN       最终保留条数；非正数时取 app.rerank.top-n
      * @return 精排结果；Rerank 不可用时为 RRF 顺序的透传结果
      */
     public List<RerankedChunk> rerank(String query, List<FusedChunk> candidates, int topN) {
         if (candidates == null || candidates.isEmpty()) {
             return List.of();
         }
-        int limit = topN > 0 ? topN : chatProperties.getTopK();
+        int limit = topN > 0 ? topN : rerankProperties.getTopN();
         limit = Math.max(1, Math.min(limit, candidates.size()));
         RerankClient client = rerankClientProvider.getIfAvailable();
         if (client == null) {

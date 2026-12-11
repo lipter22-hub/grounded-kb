@@ -108,9 +108,16 @@ class DocumentUploadIntegrationTest {
         Integer tableCount = jdbcTemplate.queryForObject("""
                 SELECT count(*) FROM information_schema.tables
                 WHERE table_schema = 'public'
-                  AND table_name IN ('document', 'document_chunk', 'qa_session')
+                  AND table_name IN ('document', 'document_chunk')
                 """, Integer.class);
-        assertThat(tableCount).isEqualTo(3);
+        assertThat(tableCount).isEqualTo(2);
+
+        // V4 已删除未使用的 qa_session 预留表
+        Integer qaSessionCount = jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM information_schema.tables
+                WHERE table_schema = 'public' AND table_name = 'qa_session'
+                """, Integer.class);
+        assertThat(qaSessionCount).isZero();
 
         String vectorExtension = jdbcTemplate.queryForObject(
                 "SELECT extname FROM pg_extension WHERE extname = 'vector'", String.class);
@@ -187,9 +194,21 @@ class DocumentUploadIntegrationTest {
     }
 
     @Test
+    void upload_pdfWithInvalidMagicBytes_returns400() throws Exception {
+        MockMultipartFile file = new MockMultipartFile(
+                "file", "fake.pdf", "application/pdf", "not-a-pdf".getBytes(StandardCharsets.UTF_8));
+
+        mockMvc.perform(multipart("/api/documents").file(file))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.code").value(400))
+                .andExpect(jsonPath("$.message").value(org.hamcrest.Matchers.containsString("文件内容与扩展名不符")));
+    }
+
+    @Test
     void upload_brokenPdf_marksDocumentFailed() throws Exception {
+        // 文件头是合法 PDF，但内容损坏 → 通过第一道校验，由解析器兜底失败
         long documentId = uploadAndGetId(new MockMultipartFile(
-                "file", "broken.pdf", "application/pdf", "not-a-pdf".getBytes(StandardCharsets.UTF_8)));
+                "file", "broken.pdf", "application/pdf", "%PDF-1.7 broken".getBytes(StandardCharsets.UTF_8)));
 
         DocumentEntity failed = awaitStatus(documentId, DocumentStatus.FAILED);
         assertThat(failed.getErrorMessage()).isNotBlank();
@@ -260,7 +279,7 @@ class DocumentUploadIntegrationTest {
     @Test
     void upload_pathTraversalFileName_sanitizedBeforeStore() throws Exception {
         MockMultipartFile file = new MockMultipartFile(
-                "file", "../../evil.pdf", "application/pdf", "%PDF".getBytes(StandardCharsets.UTF_8));
+                "file", "../../evil.pdf", "application/pdf", "%PDF-1.7 fake".getBytes(StandardCharsets.UTF_8));
 
         mockMvc.perform(multipart("/api/documents").file(file))
                 .andExpect(status().isOk())

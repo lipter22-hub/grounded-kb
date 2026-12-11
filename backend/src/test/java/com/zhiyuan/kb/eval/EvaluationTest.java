@@ -665,14 +665,6 @@ class EvaluationTest {
         return rank <= 0 ? "-" : String.valueOf(rank);
     }
 
-    private static void sleep(long millis) {
-        try {
-            Thread.sleep(millis);
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        }
-    }
-
     // ------------------------------------------------------------ 数据结构
 
     record EvalQuestion(int id, String question, List<String> keywords, String relevantDoc,

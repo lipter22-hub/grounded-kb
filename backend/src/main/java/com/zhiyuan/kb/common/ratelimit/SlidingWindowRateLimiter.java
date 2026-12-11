@@ -2,23 +2,37 @@ package com.zhiyuan.kb.common.ratelimit;
 
 import java.time.Clock;
 import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.Comparator;
 import java.util.Deque;
+import java.util.Iterator;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentLinkedDeque;
+import java.util.concurrent.atomic.AtomicLong;
 import org.springframework.stereotype.Component;
 
 /**
  * 单机滑动窗口限流器：为每个 key 维护统计窗口内的请求时间戳。
  *
- * <p>并发安全：同一个 key 的队列在 {@code synchronized} 块内读写，不同 key 互不影响；
- * 过期时间戳在每次请求时惰性清理。窗口内出现的 key 越多内存占用越大，单实例演示项目可接受。</p>
+ * <p>并发安全：同一个 key 的队列在 {@code synchronized} 块内读写，不同 key 互不影响。</p>
+ *
+ * <p>内存治理（防止高基数 IP 把内存吃满）：
+ * ① 每 {@link #CLEANUP_INTERVAL} 次请求做一次全量清扫，删除过期时间戳与已空的 key；
+ * ② 活跃 key 数超过 {@link #MAX_KEYS} 时，按「最近一次请求时间」淘汰最旧的 key，保证内存有上界。
+ * 单机演示足够；多实例部署时应换成 Redis 计数。</p>
  */
 @Component
 public class SlidingWindowRateLimiter {
 
+    /** 每多少次请求触发一次全量清扫。 */
+    private static final int CLEANUP_INTERVAL = 64;
+
+    /** 允许保留的 key 上限（高基数 IP 场景的兜底淘汰阈值）。 */
+    private static final int MAX_KEYS = 10_000;
+
     private final Clock clock;
     private final Map<String, Deque<Long>> requestTimes = new ConcurrentHashMap<>();
+    private final AtomicLong requestCounter = new AtomicLong();
 
     public SlidingWindowRateLimiter(Clock clock) {
         this.clock = clock;
@@ -37,17 +51,63 @@ public class SlidingWindowRateLimiter {
             return true;
         }
         long now = clock.millis();
-        long boundary = now - window.toMillis();
-        Deque<Long> times = requestTimes.computeIfAbsent(key, ignored -> new ConcurrentLinkedDeque<>());
+        long windowMillis = window.toMillis();
+        long boundary = now - windowMillis;
+        Deque<Long> times = requestTimes.computeIfAbsent(key, ignored -> new ArrayDeque<>());
         synchronized (times) {
-            while (!times.isEmpty() && times.peekFirst() <= boundary) {
-                times.pollFirst();
-            }
+            evictExpired(times, boundary);
             if (times.size() >= limit) {
                 return false;
             }
             times.addLast(now);
-            return true;
+        }
+        if (requestCounter.incrementAndGet() % CLEANUP_INTERVAL == 0) {
+            cleanup(now, windowMillis);
+        }
+        return true;
+    }
+
+    /** 当前保留的 key 数量（仅测试用）。 */
+    int keyCount() {
+        return requestTimes.size();
+    }
+
+    /**
+     * 全量清扫：清掉所有 key 的过期时间戳与空 key；活跃 key 超过上限时淘汰最久未访问的 key。
+     */
+    private void cleanup(long now, long windowMillis) {
+        long boundary = now - windowMillis;
+        Iterator<Map.Entry<String, Deque<Long>>> iterator = requestTimes.entrySet().iterator();
+        while (iterator.hasNext()) {
+            Map.Entry<String, Deque<Long>> entry = iterator.next();
+            Deque<Long> times = entry.getValue();
+            synchronized (times) {
+                evictExpired(times, boundary);
+                if (times.isEmpty()) {
+                    iterator.remove();
+                }
+            }
+        }
+        int overflow = requestTimes.size() - MAX_KEYS;
+        if (overflow > 0) {
+            requestTimes.entrySet().stream()
+                    .sorted(Comparator.comparingLong(entry -> lastActivity(entry.getValue())))
+                    .limit(overflow)
+                    .map(Map.Entry::getKey)
+                    .toList()
+                    .forEach(requestTimes::remove);
+        }
+    }
+
+    private static long lastActivity(Deque<Long> times) {
+        synchronized (times) {
+            return times.isEmpty() ? Long.MIN_VALUE : times.peekLast();
+        }
+    }
+
+    private static void evictExpired(Deque<Long> times, long boundary) {
+        while (!times.isEmpty() && times.peekFirst() <= boundary) {
+            times.pollFirst();
         }
     }
 }

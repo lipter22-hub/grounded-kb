@@ -35,6 +35,9 @@ public class ChatProperties {
     /** 拒答阈值：rerank 最高分低于该值时直接拒答，不调用大模型。 */
     private double minScore = 0.2;
 
+    /** 拒答阈值（rerank 不可用时的降级口径）：向量余弦相似度低于该值时直接拒答。 */
+    private double minVectorScore = 0.2;
+
     /** 默认引用条数。 */
     private int topK = 5;
 
@@ -103,6 +106,14 @@ public class ChatProperties {
 
     public void setMinScore(double minScore) {
         this.minScore = minScore;
+    }
+
+    public double getMinVectorScore() {
+        return minVectorScore;
+    }
+
+    public void setMinVectorScore(double minVectorScore) {
+        this.minVectorScore = minVectorScore;
     }
 
     public int getTopK() {
