@@ -55,6 +55,13 @@
             <version>3.18.5</version>
         </dependency>
 
+        <!-- PDF 解析 -->
+        <dependency>
+            <groupId>org.apache.pdfbox</groupId>
+            <artifactId>pdfbox</artifactId>
+            <version>3.0.8</version>
+        </dependency>
+
         <!-- 数据库迁移：Flyway（PostgreSQL 需额外 database 模块） -->
         <dependency>
             <groupId>org.flywaydb</groupId>
