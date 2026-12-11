@@ -1,12 +1,20 @@
 package com.zhiyuan.kb.document.service;
 
+import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.zhiyuan.kb.common.exception.BusinessException;
-import com.zhiyuan.kb.storage.FileStorage;
+import com.zhiyuan.kb.document.DocumentStatus;
+import com.zhiyuan.kb.document.dto.ChunkPageResponse;
+import com.zhiyuan.kb.document.dto.DocumentChunkResponse;
+import com.zhiyuan.kb.document.dto.DocumentResponse;
 import com.zhiyuan.kb.document.dto.DocumentUploadResponse;
+import com.zhiyuan.kb.document.entity.DocumentChunkEntity;
 import com.zhiyuan.kb.document.entity.DocumentEntity;
+import com.zhiyuan.kb.document.mapper.DocumentChunkMapper;
 import com.zhiyuan.kb.document.mapper.DocumentMapper;
+import com.zhiyuan.kb.storage.FileStorage;
 import java.io.IOException;
 import java.io.InputStream;
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 import org.slf4j.Logger;
@@ -18,47 +26,43 @@ import org.springframework.util.unit.DataSize;
 import org.springframework.web.multipart.MultipartFile;
 
 /**
- * 文档上传服务：校验文件、写入 OSS、写入 document 元数据。
- *
- * <p>Day 1 只做“上传 + 元数据”，不解析文件、不切 Chunk、不写向量。</p>
+ * 文档服务：上传（校验 → 写 OSS → 写元数据 → 异步触发解析）+ 文档/切块查询 + 手动重新解析。
  */
 @Service
 public class DocumentService {
 
     private static final Logger log = LoggerFactory.getLogger(DocumentService.class);
 
-    /** Day 1 允许的文档扩展名。 */
+    /** 支持的文档扩展名。 */
     public static final Set<String> ALLOWED_EXTENSIONS = Set.of("pdf", "docx", "txt", "md");
-
-    /** Day 1 固定状态：已上传、待解析。 */
-    public static final String STATUS_UPLOADED = "UPLOADED";
 
     private static final int ORIGINAL_NAME_MAX_LENGTH = 255;
 
+    private static final int CHUNK_PAGE_SIZE_MAX = 100;
+
     private final DocumentMapper documentMapper;
+    private final DocumentChunkMapper chunkMapper;
     private final FileStorage fileStorage;
+    private final DocumentProcessingService processingService;
     private final DataSize maxFileSize;
 
-    /**
-     * 构造上传服务。
-     *
-     * @param documentMapper 文档 Mapper
-     * @param fileStorage    文件存储（阿里云 OSS 实现）
-     * @param maxFileSize    单文件大小上限
-     */
     public DocumentService(DocumentMapper documentMapper,
+                           DocumentChunkMapper chunkMapper,
                            FileStorage fileStorage,
+                           DocumentProcessingService processingService,
                            @Value("${spring.servlet.multipart.max-file-size:20MB}") DataSize maxFileSize) {
         this.documentMapper = documentMapper;
+        this.chunkMapper = chunkMapper;
         this.fileStorage = fileStorage;
+        this.processingService = processingService;
         this.maxFileSize = maxFileSize;
     }
 
     /**
-     * 上传文档：校验 → 落盘 → 写元数据。
+     * 上传文档：校验 → 存 OSS → 写元数据 → 异步触发解析。
      *
      * @param file 上传的文件
-     * @return 文档 ID、清洗后的文件名与状态
+     * @return 文档 ID、清洗后的文件名与状态（UPLOADED）
      */
     public DocumentUploadResponse upload(MultipartFile file) {
         if (file == null || file.isEmpty()) {
@@ -78,36 +82,121 @@ public class DocumentService {
 
         String key = null;                          // 只有 store 成功后才非 null
         try (InputStream in = file.getInputStream()) {
-            // ② 存 OSS，返回对象 key
+            // ① 存 OSS，返回对象 key
             key = fileStorage.store(in, originalName, file.getSize(), file.getContentType());
 
             DocumentEntity entity = new DocumentEntity();
             entity.setOriginalName(originalName);
-            entity.setStorageKey(key);              // OSS 对象 key；数据库列 storage_key（V2 迁移）
+            entity.setStorageKey(key);
             entity.setContentType(file.getContentType());
             entity.setSizeBytes(file.getSize());
-            entity.setStatus(STATUS_UPLOADED);
+            entity.setStatus(DocumentStatus.UPLOADED);
             documentMapper.insert(entity);
 
             log.info("文档上传成功 id={}, name={}, key={}", entity.getId(), originalName, key);
+
+            // ② 元数据入库成功后再触发异步解析（失败不影响上传结果，可手动重试）
+            try {
+                processingService.parseAsync(entity.getId());
+            } catch (RuntimeException e) {
+                log.warn("触发异步解析失败，可手动重试 id={}", entity.getId(), e);
+            }
             return new DocumentUploadResponse(entity.getId(), entity.getOriginalName(), entity.getStatus());
         } catch (IOException e) {
             // 现在 IOException 只可能来自 file.getInputStream()
             deleteQuietly(key);
             throw new BusinessException(HttpStatus.INTERNAL_SERVER_ERROR, "文件读取失败，请稍后重试");
         } catch (RuntimeException e) {
-            // ③ 落 OSS 后、插库失败 → 删掉对象，避免孤儿文件
+            // 落 OSS 后、插库失败 → 删掉对象，避免孤儿文件
             deleteQuietly(key);
             throw e;
         }
     }
 
-    private void deleteQuietly(String key) {
-        if (key == null) return;
-        try { fileStorage.delete(key); }
-        catch (RuntimeException e) { log.warn("清理 OSS 对象失败 key={}", key, e); }
+    /** 文档列表，按上传时间倒序（id 倒序）。 */
+    public List<DocumentResponse> listDocuments() {
+        return documentMapper.selectList(Wrappers.<DocumentEntity>lambdaQuery()
+                        .orderByDesc(DocumentEntity::getId))
+                .stream()
+                .map(this::toResponse)
+                .toList();
     }
 
+    /** 文档详情（含 chunk 数）。 */
+    public DocumentResponse getDocument(Long id) {
+        return toResponse(requireDocument(id));
+    }
+
+    /**
+     * 分页查询文档切块。
+     *
+     * @param id   文档 ID
+     * @param page 页码，从 1 开始
+     * @param size 每页条数，1~100
+     */
+    public ChunkPageResponse listChunks(Long id, int page, int size) {
+        requireDocument(id);
+        if (page < 1) {
+            throw new BusinessException("page 必须从 1 开始");
+        }
+        if (size < 1 || size > CHUNK_PAGE_SIZE_MAX) {
+            throw new BusinessException("size 必须在 1 到 " + CHUNK_PAGE_SIZE_MAX + " 之间");
+        }
+
+        long total = chunkMapper.selectCount(Wrappers.<DocumentChunkEntity>lambdaQuery()
+                .eq(DocumentChunkEntity::getDocumentId, id));
+        int totalPages = (int) ((total + size - 1) / size);
+        List<DocumentChunkEntity> rows = chunkMapper.selectList(Wrappers.<DocumentChunkEntity>lambdaQuery()
+                .eq(DocumentChunkEntity::getDocumentId, id)
+                .orderByAsc(DocumentChunkEntity::getChunkIndex)
+                .last("LIMIT " + size + " OFFSET " + (long) (page - 1) * size));
+        List<DocumentChunkResponse> items = rows.stream()
+                .map(row -> new DocumentChunkResponse(row.getDocumentId(), row.getChunkIndex(),
+                        row.getContent(), row.getTokenCount(), row.getMetadata()))
+                .toList();
+        return new ChunkPageResponse(total, page, size, totalPages, items);
+    }
+
+    /**
+     * 手动重新解析：只允许 UPLOADED / FAILED 状态，返回触发后的文档信息（状态可能已是 PARSING）。
+     */
+    public DocumentResponse reparse(Long id) {
+        DocumentEntity document = requireDocument(id);
+        String status = document.getStatus();
+        if (!DocumentStatus.UPLOADED.equals(status) && !DocumentStatus.FAILED.equals(status)) {
+            throw new BusinessException(HttpStatus.CONFLICT,
+                    "当前状态为 " + status + "，只有 UPLOADED/FAILED 可以重新解析");
+        }
+        processingService.parseAsync(id);
+        return getDocument(id);
+    }
+
+    private DocumentEntity requireDocument(Long id) {
+        DocumentEntity document = id == null ? null : documentMapper.selectById(id);
+        if (document == null) {
+            throw new BusinessException(HttpStatus.NOT_FOUND, "文档不存在: " + id);
+        }
+        return document;
+    }
+
+    private DocumentResponse toResponse(DocumentEntity document) {
+        Long chunkCount = chunkMapper.selectCount(Wrappers.<DocumentChunkEntity>lambdaQuery()
+                .eq(DocumentChunkEntity::getDocumentId, document.getId()));
+        return new DocumentResponse(document.getId(), document.getOriginalName(),
+                document.getContentType(), document.getSizeBytes(), document.getStatus(),
+                document.getErrorMessage(), chunkCount, document.getCreatedAt());
+    }
+
+    private void deleteQuietly(String key) {
+        if (key == null) {
+            return;
+        }
+        try {
+            fileStorage.delete(key);
+        } catch (RuntimeException e) {
+            log.warn("清理 OSS 对象失败 key={}", key, e);
+        }
+    }
 
     static String sanitizeFileName(String originalFilename) {
         if (originalFilename == null || originalFilename.isBlank()) {
