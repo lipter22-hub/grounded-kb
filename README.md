@@ -25,7 +25,7 @@
 - [x] Day 3：Embedding 与向量索引
 - [x] Day 4：向量 + BM25 混合召回（`POST /api/search`，RRF 融合）
 - [x] Day 5：Rerank、引用溯源、SSE 问答与拒答
-- [ ] Day 6：评测集与指标
+- [x] Day 6：评测集与指标（`eval/questions.jsonl` + 三组策略对比）
 - [ ] Day 7：限流、异常处理、任务状态
 - [ ] Day 8：最简前端、测试
 - [ ] Day 9：README/简历项目描述、面试防守
@@ -186,6 +186,33 @@ app:
 - 切换模型/端点只改配置（`EMBEDDING_BASE_URL`、`EMBEDDING_MODEL`）；若维度变化，需要新增 Flyway 迁移调整列并整库重算向量；
 - 向量写入使用 `CAST(? AS vector)`；HNSW 余弦索引见 `V3__add_embedding_metadata.sql`。
 
+### 评测（Day 6）
+
+评测集 `eval/questions.jsonl`：25 条（20 条可回答 + 5 条应拒答），覆盖格式/上传限制/状态机/重试/切块参数/OSS/技术选型/混合召回/RRF/Rerank/引用/评测指标等。
+
+```bash
+# 需要 DASHSCOPE_API_KEY 与 Docker；约 4~5 分钟（真实调用 Embedding + Rerank + LLM）
+mvn test -Dtest=EvaluationTest -Deval.enabled=true
+```
+
+样例文档在 `samples/`：3 篇知识文档（product-guide / architecture / evaluation）+ 3 篇干扰文档（legacy-v0 / competitor-note / team-meeting，用于制造干扰命中）。运行后自动生成 `eval/report.md`（指标 + 逐题明细）和 `target/eval/details.json`（原始数据）。
+
+同一评测集、同一参数（每路候选 20，RRF k=60，top-k=5）对比三组策略：
+
+| 策略 | Recall@5 | Recall@10 | MRR@10 |
+|---|---|---|---|
+| A 纯向量召回 | 1.000 | 1.000 | 0.925 |
+| B 向量 + BM25（RRF） | 1.000 | 1.000 | 0.910 |
+| C 向量 + BM25 + Rerank | 1.000 | 1.000 | 0.975 |
+
+策略 C 端到端：拒答正确率 25/25（100%），引用准确率 27/32（84.4%），答案带引用比例 20/20（100%），P95 延迟 13689ms。
+
+结论与局限（如实记录）：
+
+- 当前语料只有 6 篇、约 40 个切块，Recall@5 已饱和为 1.0，指标差异主要体现在排序质量（MRR）；
+- Rerank 把 MRR@10 从 0.925 提升到 0.975（+5.4%），说明粗排噪声主要靠精排消除；
+- 混合召回在此语料下 MRR（0.910）略低于纯向量（0.925）：语料太小，BM25 单字 + 相邻二元组的命中噪声被 RRF 放大，属于小规模评测的已知局限；语料扩大（几百份文档）后需要重新验证混合召回收益，不能把「混合召回一定更好」当结论。
+
 ## 测试
 
 ```bash
@@ -198,7 +225,8 @@ mvn test
 - DashScope Embedding 客户端用 JDK 内置 `HttpServer` 模拟接口，验证分批、顺序、重试与错误处理，不访问外网；
 - 检索测试：分词器/BM25/RRF 单元测试；`@WebMvcTest` 验证检索接口契约；集成测试直插受控向量，验证「向量召回 + 关键词召回 + RRF 融合」的排序与降级（无关键词命中时仍返回向量候选），不依赖外网；
 - 问答测试：Rerank/LLM 客户端用 JDK 内置 `HttpServer` 模拟；ChatService 单测覆盖引用编号、prompt 拼装与两条拒答路径；`ChatIntegrationTest` 用真库 + 桩服务覆盖「检索 → Rerank → 引用 → 拒答 → SSE」整条链路；
-- 共 99 个测试（97 通过 + 2 个 OSS 冒烟默认跳过）；
+- 评测测试：`EvaluationTest` 默认跳过（会真实调用 DashScope，约 4~5 分钟），显式开启后自动生成 `eval/report.md`，见「评测」一节；
+- 共 100 个测试（97 通过 + 3 个默认跳过：2 个 OSS 冒烟 + 1 个评测）；
 - 真实 OSS 冒烟测试默认不执行，需显式开启（会真实上传/读取/删除一个临时对象）：
 
 ```bash

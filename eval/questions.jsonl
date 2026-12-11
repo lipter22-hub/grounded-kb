@@ -1,0 +1,25 @@
+{"id":1,"question":"支持哪些文件格式？","keywords":["PDF","Word","Markdown","TXT"],"relevant_doc":"product-guide.md","should_refuse":false}
+{"id":2,"question":"单个文件大小上限是多少？","keywords":["20MB"],"relevant_doc":"product-guide.md","should_refuse":false}
+{"id":3,"question":"扫描版 PDF 可以直接解析吗？","keywords":["OCR","扫描"],"relevant_doc":"product-guide.md","should_refuse":false}
+{"id":4,"question":"文档从上传到可用要经历哪些状态？","keywords":["UPLOADED","PARSING","CHUNKED","EMBEDDED"],"relevant_doc":"product-guide.md","should_refuse":false}
+{"id":5,"question":"哪些状态允许重新解析？","keywords":["UPLOADED","FAILED"],"relevant_doc":"product-guide.md","should_refuse":false}
+{"id":6,"question":"切块的默认参数是什么？","keywords":["500","50","30"],"relevant_doc":"product-guide.md","should_refuse":false}
+{"id":7,"question":"切块时在哪里优先断开？","keywords":["句末"],"relevant_doc":"product-guide.md","should_refuse":false}
+{"id":8,"question":"文档原件保存在哪里？","keywords":["OSS","阿里云"],"relevant_doc":"product-guide.md","should_refuse":false}
+{"id":9,"question":"文档处理用的线程池参数是什么？","keywords":["core 2","200"],"relevant_doc":"architecture.md","should_refuse":false}
+{"id":10,"question":"为什么选择 PostgreSQL + pgvector？","keywords":["同库","Milvus"],"relevant_doc":"architecture.md","should_refuse":false}
+{"id":11,"question":"RRF 的默认 k 是多少？","keywords":["60"],"relevant_doc":"architecture.md","should_refuse":false}
+{"id":12,"question":"向量和 BM25 两路各取多少候选？","keywords":["20"],"relevant_doc":"architecture.md","should_refuse":false}
+{"id":13,"question":"为什么用 RRF 而不是直接对分数加权？","keywords":["量纲","名次"],"relevant_doc":"architecture.md","should_refuse":false}
+{"id":14,"question":"拒答有哪两条路径？","keywords":["0.2","拒答文案"],"relevant_doc":"architecture.md","should_refuse":false}
+{"id":15,"question":"SSE 事件依次有哪些？","keywords":["meta","token","done"],"relevant_doc":"architecture.md","should_refuse":false}
+{"id":16,"question":"系统用什么工具管理表结构？","keywords":["Flyway"],"relevant_doc":"architecture.md","should_refuse":false}
+{"id":17,"question":"评测关注哪些指标？","keywords":["Recall@5","MRR","P95"],"relevant_doc":"evaluation.md","should_refuse":false}
+{"id":18,"question":"评测集有多少条，怎么组成？","keywords":["25","拒答"],"relevant_doc":"evaluation.md","should_refuse":false}
+{"id":19,"question":"三组对比策略分别是什么？","keywords":["向量","BM25","Rerank"],"relevant_doc":"evaluation.md","should_refuse":false}
+{"id":20,"question":"MRR 指标的含义是什么？","keywords":["倒数","相关"],"relevant_doc":"evaluation.md","should_refuse":false}
+{"id":21,"question":"今天北京天气怎么样？","keywords":[],"relevant_doc":null,"should_refuse":true}
+{"id":22,"question":"推荐几家附近的火锅店","keywords":[],"relevant_doc":null,"should_refuse":true}
+{"id":23,"question":"茅台股票现在多少钱一股？","keywords":[],"relevant_doc":null,"should_refuse":true}
+{"id":24,"question":"帮我写一首关于春天的诗","keywords":[],"relevant_doc":null,"should_refuse":true}
+{"id":25,"question":"公司年会在哪里举办？","keywords":[],"relevant_doc":null,"should_refuse":true}
