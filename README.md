@@ -10,7 +10,8 @@
 - PostgreSQL + pgvector（向量检索）
 - 阿里云 OSS（对象存储，保存文档原件）
 - 阿里云百炼 DashScope（Embedding：`qwen3.7-text-embedding`，1024 维）
-- 后续接入 LLM、BM25、Rerank
+- BM25 关键词召回（应用层实现，CJK 单字 + 相邻二元组分词）
+- 后续接入 LLM、Rerank
 - Redis（缓存/限流，后续）
 - Vue 3（最简管理界面，后续）
 
@@ -20,7 +21,7 @@
 - [x] Day 1：文档上传、元数据表结构
 - [x] Day 2：文档解析与 Chunk
 - [x] Day 3：Embedding 与向量索引
-- [ ] Day 4：向量 + BM25 混合召回
+- [x] Day 4：向量 + BM25 混合召回（`POST /api/search`，RRF 融合）
 - [ ] Day 5：Rerank、引用溯源、SSE 问答
 - [ ] Day 6：评测集与指标
 - [ ] Day 7：限流、异常处理、任务状态
@@ -100,6 +101,22 @@ curl http://localhost:8080/api/documents/1                       # 看状态与 
 curl "http://localhost:8080/api/documents/1/chunks?page=1&size=10"  # 看切块内容
 ```
 
+### 检索接口
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/search` | 混合召回：向量 + BM25，RRF 融合后返回 top-k |
+
+```bash
+curl -X POST http://localhost:8080/api/search -H "Content-Type: application/json" \
+  -d '{"query":"Recall@k 和 MRR 怎么计算","topK":5}'
+```
+
+- 请求字段：`query` 必填（≤500 字）；`topK` 默认 5（夹到 1~20）；`candidates` 为每路召回数量，默认 20（夹到 1~100）；
+- 响应每条含 `documentName`/`chunkIndex`/`heading`/`content`，以及两路原始分数与名次（`vectorScore`/`vectorRank`、`keywordScore`/`keywordRank`）和 `fusedScore`，可直接用于「检索证据」面板；
+- 向量召回走 pgvector 余弦距离（`<=>`）；关键词召回为**应用层 BM25**（K1=1.2、B=0.75）。原因是 PostgreSQL 自带全文检索缺少中文分词、`pg_trgm` 对中文区分度不足（实测 `word_similarity` 对无关文本也接近 0.5）；数据规模变大后应换 zhparser 或 Elasticsearch；
+- 融合使用 RRF：`fusedScore = Σ 1/(k + rank)`，默认 `k=60`，按 `fusedScore` 降序、`chunkId` 升序返回。
+
 ### 向量化配置
 
 ```yaml
@@ -126,7 +143,8 @@ mvn test
 - 集成测试用 Testcontainers 启动 `pgvector/pgvector:pg17`（需本机 Docker），文件存储替换为内存实现，Embedding 替换为桩实现（1024 维），无 Docker 时整类自动跳过；
 - 集成测试覆盖完整管道：上传 → 异步解析 → 切块入库 → 向量化 → `EMBEDDED`；坏文件变 `FAILED`、向量化失败回退 `FAILED`、失败后可重试、`EMBEDDED` 文档重解析返回 409；以及路径穿越、空文件 400、不支持类型 415；
 - DashScope Embedding 客户端用 JDK 内置 `HttpServer` 模拟接口，验证分批、顺序、重试与错误处理，不访问外网；
-- 共 51 个测试（49 通过 + 2 个 OSS 冒烟默认跳过）；
+- 检索测试：分词器/BM25/RRF 单元测试；`@WebMvcTest` 验证检索接口契约；集成测试直插受控向量，验证「向量召回 + 关键词召回 + RRF 融合」的排序与降级（无关键词命中时仍返回向量候选），不依赖外网；
+- 共 71 个测试（69 通过 + 2 个 OSS 冒烟默认跳过）；
 - 真实 OSS 冒烟测试默认不执行，需显式开启（会真实上传/读取/删除一个临时对象）：
 
 ```bash
