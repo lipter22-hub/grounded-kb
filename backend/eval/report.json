@@ -1,0 +1,269 @@
+{
+  "generatedAt" : "2026-12-11 22:58:55",
+  "embeddingModel" : "qwen3.7-text-embedding",
+  "rerankModel" : "qwen3.7-text-rerank",
+  "llmModel" : "qwen3.7-flash",
+  "elapsedMillis" : 221150,
+  "documentCount" : 6,
+  "documents" : [ "architecture.md", "competitor-note.md", "evaluation.md", "legacy-v0.md", "product-guide.md", "team-meeting.md" ],
+  "questionCount" : 25,
+  "answerableCount" : 20,
+  "refusalCount" : 5,
+  "strategies" : [ {
+    "key" : "A",
+    "name" : "纯向量 Top10",
+    "recallAt5" : 1.0,
+    "recallAt10" : 1.0,
+    "mrrAt10" : 0.925
+  }, {
+    "key" : "B",
+    "name" : "向量 + BM25（RRF）Top10",
+    "recallAt5" : 1.0,
+    "recallAt10" : 1.0,
+    "mrrAt10" : 0.9099999999999999
+  }, {
+    "key" : "C",
+    "name" : "混合召回 + Rerank Top10",
+    "recallAt5" : 1.0,
+    "recallAt10" : 1.0,
+    "mrrAt10" : 0.975
+  } ],
+  "chat" : {
+    "refusalCorrect" : 25,
+    "refusalTotal" : 25,
+    "refusalAccuracy" : 1.0,
+    "citationCorrect" : 23,
+    "citationTotal" : 25,
+    "citationAccuracy" : 0.92,
+    "answersWithCitation" : 20,
+    "answeredCount" : 20,
+    "answerableCount" : 20,
+    "p95LatencyMs" : 12587
+  },
+  "perQuestion" : [ {
+    "id" : 1,
+    "type" : "answerable",
+    "question" : "支持哪些文件格式？",
+    "ranks" : {
+      "A" : 1,
+      "B" : 1,
+      "C" : 1
+    }
+  }, {
+    "id" : 2,
+    "type" : "answerable",
+    "question" : "单个文件大小上限是多少？",
+    "ranks" : {
+      "A" : 1,
+      "B" : 1,
+      "C" : 1
+    }
+  }, {
+    "id" : 3,
+    "type" : "answerable",
+    "question" : "扫描版 PDF 可以直接解析吗？",
+    "ranks" : {
+      "A" : 1,
+      "B" : 1,
+      "C" : 1
+    }
+  }, {
+    "id" : 4,
+    "type" : "answerable",
+    "question" : "文档从上传到可用要经历哪些状态？",
+    "ranks" : {
+      "A" : 1,
+      "B" : 1,
+      "C" : 1
+    }
+  }, {
+    "id" : 5,
+    "type" : "answerable",
+    "question" : "哪些状态允许重新解析？",
+    "ranks" : {
+      "A" : 1,
+      "B" : 1,
+      "C" : 1
+    }
+  }, {
+    "id" : 6,
+    "type" : "answerable",
+    "question" : "切块的默认参数是什么？",
+    "ranks" : {
+      "A" : 1,
+      "B" : 1,
+      "C" : 1
+    }
+  }, {
+    "id" : 7,
+    "type" : "answerable",
+    "question" : "切块时在哪里优先断开？",
+    "ranks" : {
+      "A" : 1,
+      "B" : 1,
+      "C" : 1
+    }
+  }, {
+    "id" : 8,
+    "type" : "answerable",
+    "question" : "文档原件保存在哪里？",
+    "ranks" : {
+      "A" : 1,
+      "B" : 1,
+      "C" : 1
+    }
+  }, {
+    "id" : 9,
+    "type" : "answerable",
+    "question" : "文档处理用的线程池参数是什么？",
+    "ranks" : {
+      "A" : 1,
+      "B" : 1,
+      "C" : 1
+    }
+  }, {
+    "id" : 10,
+    "type" : "answerable",
+    "question" : "为什么选择 PostgreSQL + pgvector？",
+    "ranks" : {
+      "A" : 1,
+      "B" : 2,
+      "C" : 1
+    }
+  }, {
+    "id" : 11,
+    "type" : "answerable",
+    "question" : "RRF 的默认 k 是多少？",
+    "ranks" : {
+      "A" : 1,
+      "B" : 1,
+      "C" : 1
+    }
+  }, {
+    "id" : 12,
+    "type" : "answerable",
+    "question" : "向量和 BM25 两路各取多少候选？",
+    "ranks" : {
+      "A" : 1,
+      "B" : 1,
+      "C" : 1
+    }
+  }, {
+    "id" : 13,
+    "type" : "answerable",
+    "question" : "为什么用 RRF 而不是直接对分数加权？",
+    "ranks" : {
+      "A" : 2,
+      "B" : 2,
+      "C" : 1
+    }
+  }, {
+    "id" : 14,
+    "type" : "answerable",
+    "question" : "拒答有哪两条路径？",
+    "ranks" : {
+      "A" : 2,
+      "B" : 1,
+      "C" : 1
+    }
+  }, {
+    "id" : 15,
+    "type" : "answerable",
+    "question" : "SSE 事件依次有哪些？",
+    "ranks" : {
+      "A" : 1,
+      "B" : 1,
+      "C" : 1
+    }
+  }, {
+    "id" : 16,
+    "type" : "answerable",
+    "question" : "系统用什么工具管理表结构？",
+    "ranks" : {
+      "A" : 1,
+      "B" : 1,
+      "C" : 1
+    }
+  }, {
+    "id" : 17,
+    "type" : "answerable",
+    "question" : "评测关注哪些指标？",
+    "ranks" : {
+      "A" : 2,
+      "B" : 5,
+      "C" : 2
+    }
+  }, {
+    "id" : 18,
+    "type" : "answerable",
+    "question" : "评测集有多少条，怎么组成？",
+    "ranks" : {
+      "A" : 1,
+      "B" : 1,
+      "C" : 1
+    }
+  }, {
+    "id" : 19,
+    "type" : "answerable",
+    "question" : "三组对比策略分别是什么？",
+    "ranks" : {
+      "A" : 1,
+      "B" : 1,
+      "C" : 1
+    }
+  }, {
+    "id" : 20,
+    "type" : "answerable",
+    "question" : "MRR 指标的含义是什么？",
+    "ranks" : {
+      "A" : 1,
+      "B" : 1,
+      "C" : 1
+    }
+  }, {
+    "id" : 21,
+    "type" : "refusal",
+    "question" : "今天北京天气怎么样？",
+    "ranks" : {
+      "A" : 0,
+      "B" : 0,
+      "C" : 0
+    }
+  }, {
+    "id" : 22,
+    "type" : "refusal",
+    "question" : "推荐几家附近的火锅店",
+    "ranks" : {
+      "A" : 0,
+      "B" : 0,
+      "C" : 0
+    }
+  }, {
+    "id" : 23,
+    "type" : "refusal",
+    "question" : "茅台股票现在多少钱一股？",
+    "ranks" : {
+      "A" : 0,
+      "B" : 0,
+      "C" : 0
+    }
+  }, {
+    "id" : 24,
+    "type" : "refusal",
+    "question" : "帮我写一首关于春天的诗",
+    "ranks" : {
+      "A" : 0,
+      "B" : 0,
+      "C" : 0
+    }
+  }, {
+    "id" : 25,
+    "type" : "refusal",
+    "question" : "公司年会在哪里举办？",
+    "ranks" : {
+      "A" : 0,
+      "B" : 0,
+      "C" : 0
+    }
+  } ]
+}

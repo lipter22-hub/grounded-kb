@@ -4,7 +4,8 @@ spring:
   web:
     resources:
       # 开发/演示：后端同时托管 ../frontend/ 静态页面（相对 backend/ 工作目录），接口同源
-      static-locations: classpath:/static/,file:../frontend/
+      # 生产演示：托管 Vite 构建产物（frontend/dist）；开发时用 `pnpm dev` 由 Vite 提供页面
+      static-locations: classpath:/static/,file:../frontend/dist/
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/grounded_kb}
     username: ${DB_USER:grounded}

@@ -1,28 +1,13 @@
-<!DOCTYPE html>
+<!doctype html>
 <html lang="zh-CN">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>知源知识库 · Grounded KB</title>
-  <link rel="stylesheet" href="assets/style.css">
-</head>
-<body>
-  <header class="topbar">
-    <h1>知源知识库 <span class="sub">Grounded KB</span></h1>
-    <span id="health" class="badge pending">检查后端连接中…</span>
-  </header>
-
-  <main class="placeholder">
-    <h2>前端页面建设中</h2>
-    <p>文档管理、知识问答、评测报告三个页面将在 Day 8 完成。</p>
-    <p class="hint">当前页面用于验证「后端托管 frontend/ 静态资源」链路是否打通。</p>
-    <ul>
-      <li>后端健康检查：<code>GET /health</code></li>
-      <li>文档列表：<code>GET /api/documents</code></li>
-      <li>问答复用：<code>POST /api/chat</code></li>
-    </ul>
-  </main>
-
-  <script src="assets/app.js"></script>
-</body>
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="知源知识库 Grounded KB —— 文档检索增强问答平台" />
+    <title>知源知识库 · Grounded KB</title>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
 </html>

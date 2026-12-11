@@ -17,7 +17,7 @@
   - LLM：`qwen3.7-flash`（OpenAI 兼容接口，SSE 流式输出）
 - BM25 关键词召回（应用层实现，CJK 单字 + 相邻二元组分词）
 - Redis（缓存/限流，后续）
-- Vue 3（最简管理界面，后续）
+- Vue 3 + Vite（管理界面，位于仓库 `frontend/`）
 
 ## 当前进度
 
@@ -29,7 +29,7 @@
 - [x] Day 5：Rerank、引用溯源、SSE 问答与拒答
 - [x] Day 6：评测集与指标（`eval/questions.jsonl` + 三组策略对比）
 - [x] Day 7：限流、异常处理、任务状态
-- [ ] Day 8：最简前端、测试
+- [x] Day 8：Vue 3 + Vite 前端（文档管理 / 知识问答 / 评测报告）与后端联调
 - [ ] Day 9：README/简历项目描述、面试防守
 - [ ] Day 10：缓冲、演示、复盘
 
@@ -44,6 +44,7 @@ src/main/java/com/zhiyuan/kb/
 ├─ embedding/    # 向量化（DashScope 客户端）
 ├─ retrieval/    # 向量检索、BM25、融合、Rerank
 ├─ chat/         # 问答、引用、SSE
+├─ evaluation/   # 评测报告只读接口（前端评测页）
 └─ eval/         # 评测集与指标
 ```
 
@@ -219,7 +220,7 @@ app:
 mvn test -Dtest=EvaluationTest -Deval.enabled=true
 ```
 
-样例文档在 `samples/`：3 篇知识文档（product-guide / architecture / evaluation）+ 3 篇干扰文档（legacy-v0 / competitor-note / team-meeting，用于制造干扰命中）。运行后自动生成 `eval/report.md`（指标 + 逐题明细）和 `target/eval/details.json`（原始数据）。
+样例文档在 `samples/`：3 篇知识文档（product-guide / architecture / evaluation）+ 3 篇干扰文档（legacy-v0 / competitor-note / team-meeting，用于制造干扰命中）。运行后自动生成 `eval/report.md`（指标 + 逐题明细）、`eval/report.json`（前端评测页数据源，经 `GET /api/evaluation/report` 读取）和 `target/eval/details.json`（原始数据）。
 
 同一评测集、同一参数（每路候选 20，RRF k=60，top-k=5）对比三组策略：
 
@@ -229,7 +230,7 @@ mvn test -Dtest=EvaluationTest -Deval.enabled=true
 | B 向量 + BM25（RRF） | 1.000 | 1.000 | 0.910 |
 | C 向量 + BM25 + Rerank | 1.000 | 1.000 | 0.975 |
 
-策略 C 端到端：拒答正确率 25/25（100%），引用准确率 24/27（88.9%），答案带引用比例 20/20（100%），P95 延迟 14105ms。
+策略 C 端到端（Day 8 前端联调时重跑）：拒答正确率 25/25（100%），引用准确率 23/25（92.0%），答案带引用比例 20/20（100%），P95 延迟 12587ms。
 
 结论与局限（如实记录）：
 
@@ -244,8 +245,19 @@ mvn test -Dtest=EvaluationTest -Deval.enabled=true
 - 第一次运行：4 处不匹配（Q2×2、Q8、Q17），引用准确率 27/32（84.4%）；
 - 调整 `ChatService` 的 SYSTEM_PROMPT：增加「只引用与结论直接相关的编号；仅顺带出现关键词的片段不要引用、不要为凑数引用」；
 - 第二次运行：不匹配降为 2 处（Q2×1、Q17×1），引用总数 33→27、引用准确率 84.4%→88.9%；
+- Day 8 最终重跑：引用 23/25（92.0%），不匹配仍为 Q2、Q17 两处（与上述分析一致），P95 12587ms；
 - 残留 2 处分析：Q2 引用了干扰文档中的「文件上限 20MB」，属于**真实多引**（对抗性干扰样例有效）；Q17 引用的「评测目标」段落内容实际相关，按当前「文档名 + 标准关键词」判定属于**指标口径误伤**；
 - 结论：单靠 prompt 不能完全消除引用错误，后续可增加「引用后校验 / 关键实体匹配」；当前口径与残留问题如实记录，不粉饰指标。
+
+### 前端联调（Day 8）
+
+前端位于仓库 `../frontend/`（Vue 3 + Vite）：开发时 `pnpm dev`（5173，代理 `/api` 到 8080）；演示时 `pnpm build`，后端托管 `../frontend/dist/`，浏览器打开 `http://localhost:8080/`，接口同源。
+
+评测页数据源为只读接口：
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/evaluation/report` | 读取 `eval/report.json`（评测测试生成），供前端评测页展示；未生成时 404 并提示生成命令 |
 
 ## 测试
 
@@ -260,8 +272,9 @@ mvn test
 - 检索测试：分词器/BM25/RRF 单元测试；`@WebMvcTest` 验证检索接口契约；集成测试直插受控向量，验证「向量召回 + 关键词召回 + RRF 融合」的排序与降级（无关键词命中时仍返回向量候选），不依赖外网；
 - 问答测试：Rerank/LLM 客户端用 JDK 内置 `HttpServer` 模拟；ChatService 单测覆盖引用编号、prompt 拼装与两条拒答路径；`ChatIntegrationTest` 用真库 + 桩服务覆盖「检索 → Rerank → 引用 → 拒答 → SSE」整条链路；
 - 可靠性测试：限流器滑动窗口单测、限流 Filter 单测、全局异常处理单测；Testcontainers 集成验证真实 429（含 `Retry-After`）与「启动恢复 PARSING 文档」；
-- 评测测试：`EvaluationTest` 默认跳过（会真实调用 DashScope，约 4~5 分钟），显式开启后自动生成 `eval/report.md`，见「评测」一节；
-- 共 121 个测试（118 通过 + 3 个默认跳过：2 个 OSS 冒烟 + 1 个评测）；
+- 评测报告接口测试：`@WebMvcTest` 用临时 `report.json` 验证读取与 404 提示；
+- 评测测试：`EvaluationTest` 默认跳过（会真实调用 DashScope，约 4~5 分钟），显式开启后自动生成 `eval/report.md`、`eval/report.json`，见「评测」一节；
+- 共 123 个测试（120 通过 + 3 个默认跳过：2 个 OSS 冒烟 + 1 个评测）；
 - 真实 OSS 冒烟测试默认不执行，需显式开启（会真实上传/读取/删除一个临时对象）：
 
 ```bash

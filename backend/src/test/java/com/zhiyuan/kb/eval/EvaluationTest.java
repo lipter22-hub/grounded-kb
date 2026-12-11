@@ -63,7 +63,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
  * mvn -B -ntp -Dtest=EvaluationTest -Deval.enabled=true test
  * </pre>
  * <p>需要环境变量 DASHSCOPE_API_KEY，且 Docker 可用（Testcontainers）。</p>
- * <p>产出：eval/report.md（提交到仓库）、target/eval/details.json（原始明细）。</p>
+ * <p>产出：eval/report.md（提交到仓库）、eval/report.json（前端评测页数据源）、
+ * target/eval/details.json（原始明细）。</p>
  */
 @Testcontainers(disabledWithoutDocker = true)
 @SpringBootTest(properties = {
@@ -89,6 +90,7 @@ class EvaluationTest {
     private static final Path QUESTIONS_PATH = Path.of("eval", "questions.jsonl");
     private static final Path SAMPLES_DIR = Path.of("samples");
     private static final Path REPORT_PATH = Path.of("eval", "report.md");
+    private static final Path REPORT_JSON_PATH = Path.of("eval", "report.json");
     private static final Path DETAILS_PATH = Path.of("target", "eval", "details.json");
 
     @Container
@@ -154,6 +156,7 @@ class EvaluationTest {
 
         Report report = aggregate(questions, results, elapsedMillis);
         writeReport(report);
+        writeJsonReport(report, results);
         writeDetails(report, results);
 
         System.out.println();
@@ -375,6 +378,80 @@ class EvaluationTest {
         details.put("questions", rows);
         Files.writeString(DETAILS_PATH, objectMapper.writerWithDefaultPrettyPrinter()
                 .writeValueAsString(details), StandardCharsets.UTF_8);
+    }
+
+    /**
+     * 写出前端「评测报告」页专用的 JSON（eval/report.json，随仓库提交）。
+     * 结构：报告元信息 + 三组策略指标 + 端到端问答指标 + 逐题排名，字段名供 Vue 页直接使用。
+     */
+    private void writeJsonReport(Report report, List<EvalResult> results) throws IOException {
+        Map<String, Object> data = new LinkedHashMap<>();
+        data.put("generatedAt", report.generatedAt());
+        data.put("embeddingModel", report.embeddingModel());
+        data.put("rerankModel", report.rerankModel());
+        data.put("llmModel", report.llmModel());
+        data.put("elapsedMillis", report.elapsedMillis());
+
+        List<String> documents = new ArrayList<>();
+        try (var stream = Files.list(SAMPLES_DIR)) {
+            stream.filter(Files::isRegularFile)
+                    .map(path -> path.getFileName().toString())
+                    .sorted()
+                    .forEach(documents::add);
+        }
+        data.put("documentCount", documents.size());
+        data.put("documents", documents);
+        data.put("questionCount", report.totalQuestions());
+        data.put("answerableCount", report.answerableQuestions());
+        data.put("refusalCount", report.refuseQuestions());
+
+        List<Map<String, Object>> strategies = new ArrayList<>();
+        strategies.add(strategyJson("A", "纯向量 Top10", report.pureVector()));
+        strategies.add(strategyJson("B", "向量 + BM25（RRF）Top10", report.hybrid()));
+        strategies.add(strategyJson("C", "混合召回 + Rerank Top10", report.rerank()));
+        data.put("strategies", strategies);
+
+        Map<String, Object> chat = new LinkedHashMap<>();
+        chat.put("refusalCorrect", report.refusalCorrect());
+        chat.put("refusalTotal", report.totalQuestions());
+        chat.put("refusalAccuracy", report.refusalAccuracy());
+        chat.put("citationCorrect", report.relevantCitations());
+        chat.put("citationTotal", report.totalCitations());
+        chat.put("citationAccuracy", report.citationAccuracy());
+        chat.put("answersWithCitation", report.answersWithCitation());
+        chat.put("answeredCount", report.answeredCount());
+        chat.put("answerableCount", report.answerableQuestions());
+        chat.put("p95LatencyMs", report.p95LatencyMs());
+        data.put("chat", chat);
+
+        List<Map<String, Object>> perQuestion = new ArrayList<>();
+        for (EvalResult result : results) {
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("id", result.question().id());
+            row.put("type", result.question().shouldRefuse() ? "refusal" : "answerable");
+            row.put("question", result.question().question());
+            Map<String, Object> ranks = new LinkedHashMap<>();
+            ranks.put("A", result.rankPureVector());
+            ranks.put("B", result.rankHybrid());
+            ranks.put("C", result.rankRerank());
+            row.put("ranks", ranks);
+            perQuestion.add(row);
+        }
+        data.put("perQuestion", perQuestion);
+
+        Files.createDirectories(REPORT_JSON_PATH.getParent());
+        Files.writeString(REPORT_JSON_PATH, objectMapper.writerWithDefaultPrettyPrinter()
+                .writeValueAsString(data), StandardCharsets.UTF_8);
+    }
+
+    private static Map<String, Object> strategyJson(String key, String name, StrategyMetrics metrics) {
+        Map<String, Object> row = new LinkedHashMap<>();
+        row.put("key", key);
+        row.put("name", name);
+        row.put("recallAt5", metrics.recall5());
+        row.put("recallAt10", metrics.recall10());
+        row.put("mrrAt10", metrics.mrr());
+        return row;
     }
 
     private static void appendStrategyRow(StringBuilder markdown, String name, StrategyMetrics metrics) {

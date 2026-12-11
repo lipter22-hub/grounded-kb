@@ -41,7 +41,7 @@
 **② 知识库问答页**
 - 对话区：流式逐字输出；答案中的 `[1]`、`[2]` 可点击
 - 引用来源卡片：文档名、页码/标题、chunk 原文片段（可展开全文）
-- “检索证据”折叠面板：向量召回 top-k、BM25 top-k、RRF 融合、Rerank 后的排序与分数（调试/面试讲解用）
+- 引用来源侧栏：答案中的 `[n]` 与右侧引用卡片一一对应，点击可高亮定位；卡片展示文档名、标题与 chunk 原文
 - 无答案场景：明确拒答 + 展示最相关的低分证据，而不是编造
 
 **③ 评测页**
@@ -60,11 +60,9 @@
 ### Step 0：准备（1 分钟，提前做好）
 
 - `docker compose up -d`，确认 PostgreSQL healthy
-- 准备 3 份样例文档（放 `samples/`，不含敏感信息）：
-  1. `samples/产品需求.pdf`：本项目需求文档，含部署/指标/接口等段落
-  2. `samples/部署手册.docx`：服务部署、端口、环境变量、常见问题
-  3. `samples/团队规范.md`：命名规范、提交规范、Code Review 规则
-- 准备评测集 `eval/questions.jsonl`：20~30 条问题，每条包含 `question`、`answer`（标准答案要点）、`relevant_chunk_ids` 或 `relevant_doc`（用于算 Recall/MRR）
+- 构建前端：`cd ../frontend && pnpm install && pnpm build`（演示时后端直接托管 `frontend/dist/`，浏览器打开 http://localhost:8080/ 即可）
+- 样例文档在 `samples/`：3 篇知识文档（product-guide / architecture / evaluation）+ 3 篇干扰文档（legacy-v0 / competitor-note / team-meeting）
+- 评测集 `eval/questions.jsonl`：25 条（20 条可回答 + 5 条应拒答），评测报告在 `eval/report.md` 与 `eval/report.json`
 
 ### Step 1：上传与解析（1 分钟）
 
@@ -82,12 +80,12 @@
 - 点引用：展示来源文档、chunk 原文
 - 讲解点：Embedding 召回 → BM25 召回 → RRF 融合 → Rerank → 拼 prompt → 引用编号与来源 chunk 一一对应
 
-### Step 3：检索证据（0.5 分钟）
+### Step 3：引用核对（0.5 分钟）
 
-> “如果质疑答案，可以打开检索证据看它到底召回了什么。”
+> “如果质疑答案，可以逐条核对它引用的是哪段原文。”
 
-- 展开面板：向量 top-k / BM25 top-k / 融合后 / Rerank 后的排序和分数
-- 讲解点：纯向量对专有名词、编号不敏感（如 `PGVECTOR_DIM`），BM25 命中关键词，Rerank 精排减少“相关但答不上”的片段
+- 点击答案中的 `[n]`：右侧引用卡片高亮并滚动到对应来源
+- 讲解点：引用编号与 chunk 一一绑定、LLM 只允许引用传入的候选块；BM25 命中关键词、向量召回语义相近段落、Rerank 精排减少「相关但答不上」的片段
 
 ### Step 4：拒答（0.5 分钟）
 
@@ -120,7 +118,7 @@
 | Day 5 ✅ | Rerank + 引用溯源 + SSE 问答 + 拒答 | 问答带 `[n]` 引用、可展开原文；无关问题拒答 | 问答与引用 |
 | Day 6 ✅ | 评测集与指标 | 25 条评测集 + Recall@5/MRR/引用准确率/拒答正确率/P95 三组对比真实数字（`eval/report.md`） | 指标表格 |
 | Day 7 ✅ | 限流、异常兜底、任务状态 | 429 有 `Retry-After`、异常统一提示、失败可重试、重启中断可恢复 | 稳定性 |
-| Day 8 | 最简前端 + 前端联调 | 浏览器完成上传、问答、看引用、看评测 | 全部页面 |
+| Day 8 ✅ | Vue 3 + Vite 前端（文档管理 / 知识问答 / 评测报告） | 浏览器端完成上传、问答、引用核对、评测；`pnpm build` 后由后端单端口托管 | 全部页面 |
 | Day 9 | README/简历描述/面试防守 | README 完整、简历项目描述、10 个高频问题答案 | 讲解稿 |
 | Day 10 | 缓冲、演示、复盘 | 5 分钟演示一遍过、记录问题与改进项 | 完整演示 |
 
@@ -169,4 +167,5 @@
 - [x] Day 5：Rerank、引用溯源、SSE 问答与拒答
 - [x] Day 6：评测集与指标（25 条、三组策略对比）
 - [x] Day 7：限流、异常兜底、任务状态（429 + Retry-After、统一异常、启动恢复）
-- [ ] Day 8~Day 10：见第 4 节
+- [x] Day 8：Vue 3 + Vite 前端（文档管理 / 问答 / 评测）与后端托管
+- [ ] Day 9~Day 10：见第 4 节
