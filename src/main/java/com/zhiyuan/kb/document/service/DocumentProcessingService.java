@@ -14,6 +14,9 @@ import com.zhiyuan.kb.document.mapper.DocumentMapper;
 import com.zhiyuan.kb.document.parser.DocumentParseException;
 import com.zhiyuan.kb.document.parser.DocumentParser;
 import com.zhiyuan.kb.document.parser.ParsedBlock;
+import com.zhiyuan.kb.embedding.EmbeddingClient;
+import com.zhiyuan.kb.embedding.EmbeddingException;
+import com.zhiyuan.kb.embedding.VectorFormatter;
 import com.zhiyuan.kb.storage.FileStorage;
 import java.io.IOException;
 import java.io.InputStream;
@@ -27,10 +30,10 @@ import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 
 /**
- * 文档处理管道：读取 OSS 文件 → 解析 → 切块 → 写 document_chunk → 更新状态。
+ * 文档处理管道：读取 OSS 文件 → 解析 → 切块 → 写 document_chunk → 向量化写 embedding → 更新状态。
  *
- * <p>状态机：UPLOADED/FAILED --CAS--> PARSING --> CHUNKED（成功）或 FAILED（失败）。
- * CAS 更新带状态条件，保证同一文档不会被重复处理；FAILED 允许重新触发。</p>
+ * <p>状态机：UPLOADED/FAILED --CAS--> PARSING --> CHUNKED（切块落库）--> EMBEDDED（向量落库），
+ * 任意步骤失败进入 FAILED。CAS 更新带状态条件，保证同一文档不会被重复处理；FAILED 允许重新触发。</p>
  *
  * <p>解析是耗时操作，入口 {@link #parseAsync(Long)} 由线程池异步执行；核心同步方法
  * {@link #process(Long)} 也可直接调用于手动重试/测试。</p>
@@ -48,6 +51,7 @@ public class DocumentProcessingService {
     private final FileStorage fileStorage;
     private final List<DocumentParser> parsers;
     private final ChunkSplitter chunkSplitter;
+    private final EmbeddingClient embeddingClient;
     private final TransactionTemplate transactionTemplate;
     private final ObjectMapper objectMapper;
 
@@ -56,6 +60,7 @@ public class DocumentProcessingService {
                                      FileStorage fileStorage,
                                      List<DocumentParser> parsers,
                                      ChunkSplitter chunkSplitter,
+                                     EmbeddingClient embeddingClient,
                                      PlatformTransactionManager transactionManager,
                                      ObjectMapper objectMapper) {
         this.documentMapper = documentMapper;
@@ -63,6 +68,7 @@ public class DocumentProcessingService {
         this.fileStorage = fileStorage;
         this.parsers = parsers;
         this.chunkSplitter = chunkSplitter;
+        this.embeddingClient = embeddingClient;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.objectMapper = objectMapper;
     }
@@ -75,19 +81,19 @@ public class DocumentProcessingService {
         try {
             process(documentId);
         } catch (RuntimeException e) {
-            log.error("文档异步解析失败 id={}", documentId, e);
+            log.error("文档异步处理失败 id={}", documentId, e);
         }
     }
 
     /**
-     * 同步执行一次解析处理。成功时状态变 CHUNKED，失败时状态变 FAILED 并写入原因。
+     * 同步执行一次完整处理。成功时状态变 EMBEDDED，失败时状态变 FAILED 并写入原因。
      *
      * @param documentId 文档 ID
      */
     public void process(Long documentId) {
         DocumentEntity document = documentMapper.selectById(documentId);
         if (document == null) {
-            log.warn("文档不存在，跳过解析 id={}", documentId);
+            log.warn("文档不存在，跳过处理 id={}", documentId);
             return;
         }
 
@@ -98,7 +104,7 @@ public class DocumentProcessingService {
                 .eq(DocumentEntity::getId, documentId)
                 .in(DocumentEntity::getStatus, DocumentStatus.UPLOADED, DocumentStatus.FAILED));
         if (claimed == 0) {
-            log.info("文档当前状态为 {}，跳过重复解析 id={}", document.getStatus(), documentId);
+            log.info("文档当前状态为 {}，跳过重复处理 id={}", document.getStatus(), documentId);
             return;
         }
 
@@ -110,6 +116,7 @@ public class DocumentProcessingService {
         }
     }
 
+    /** 解析 → 切块（落库，状态 CHUNKED） → 向量化（落库，状态 EMBEDDED）。 */
     private void parseAndPersist(DocumentEntity document) {
         String extension = DocumentService.extensionOf(document.getOriginalName());
         DocumentParser parser = parsers.stream()
@@ -124,6 +131,7 @@ public class DocumentProcessingService {
             throw new DocumentParseException("文档中没有可解析的文本内容（可能是扫描件或空文件）");
         }
         persistChunks(document.getId(), chunks);
+        embedChunks(document.getId());
     }
 
     private byte[] readContent(DocumentEntity document) {
@@ -156,13 +164,49 @@ public class DocumentProcessingService {
         log.info("文档解析切块完成 id={}, chunks={}", documentId, chunks.size());
     }
 
+    /**
+     * 向量化：读出该文档全部 chunk → 批量调 embedding 客户端 → 事务内写入向量并置 EMBEDDED。
+     *
+     * <p>embedding 是外部 HTTP 调用，不放在事务里，避免长事务；写入阶段才开事务。</p>
+     */
+    private void embedChunks(Long documentId) {
+        List<DocumentChunkEntity> chunks = chunkMapper.selectList(
+                Wrappers.<DocumentChunkEntity>lambdaQuery()
+                        .eq(DocumentChunkEntity::getDocumentId, documentId)
+                        .orderByAsc(DocumentChunkEntity::getChunkIndex));
+        if (chunks.isEmpty()) {
+            throw new EmbeddingException("文档没有可向量化的切块");
+        }
+
+        List<String> texts = chunks.stream().map(DocumentChunkEntity::getContent).toList();
+        List<float[]> vectors = embeddingClient.embedAll(texts);
+        if (vectors.size() != chunks.size()) {
+            throw new EmbeddingException("向量数量与切块数量不一致：chunks=" + chunks.size()
+                    + "，vectors=" + vectors.size());
+        }
+
+        transactionTemplate.executeWithoutResult(status -> {
+            for (int i = 0; i < chunks.size(); i++) {
+                chunkMapper.updateEmbedding(chunks.get(i).getId(),
+                        VectorFormatter.toPgVectorLiteral(vectors.get(i)));
+            }
+            documentMapper.update(null, Wrappers.<DocumentEntity>lambdaUpdate()
+                    .set(DocumentEntity::getStatus, DocumentStatus.EMBEDDED)
+                    .set(DocumentEntity::getEmbeddedAt, OffsetDateTime.now())
+                    .set(DocumentEntity::getErrorMessage, null)
+                    .set(DocumentEntity::getUpdatedAt, OffsetDateTime.now())
+                    .eq(DocumentEntity::getId, documentId));
+        });
+        log.info("文档向量化完成 id={}, chunks={}, dims={}", documentId, chunks.size(),
+                embeddingClient.dimensions());
+    }
+
     /** 失败落库：独立事务，避免与已回滚的写入混在一起。 */
     private void markFailed(Long documentId, RuntimeException error) {
-        // 解析器抛出的中文提示优先展示；其它异常则回溯最底层原因
-        String message = error instanceof DocumentParseException && error.getMessage() != null
-                ? error.getMessage()
-                : describe(error);
-        log.warn("文档解析失败 id={}, reason={}", documentId, message);
+        // 解析/向量化抛出的中文提示优先展示；其它异常则回溯最底层原因
+        String message = (error instanceof DocumentParseException || error instanceof EmbeddingException)
+                && error.getMessage() != null ? error.getMessage() : describe(error);
+        log.warn("文档处理失败 id={}, reason={}", documentId, message);
         try {
             transactionTemplate.executeWithoutResult(status -> documentMapper.update(null,
                     Wrappers.<DocumentEntity>lambdaUpdate()

@@ -32,6 +32,9 @@ public class DocumentEntity {
     /** 处理失败时的错误信息，Day 1 为空。 */
     private String errorMessage;
 
+    /** 完成向量化的时间（EMBEDDED 状态时写入，对应 V3 迁移新增列 embedded_at）。 */
+    private OffsetDateTime embeddedAt;
+
     private OffsetDateTime createdAt;
 
     private OffsetDateTime updatedAt;
@@ -90,6 +93,14 @@ public class DocumentEntity {
 
     public void setErrorMessage(String errorMessage) {
         this.errorMessage = errorMessage;
+    }
+
+    public OffsetDateTime getEmbeddedAt() {
+        return embeddedAt;
+    }
+
+    public void setEmbeddedAt(OffsetDateTime embeddedAt) {
+        this.embeddedAt = embeddedAt;
     }
 
     public OffsetDateTime getCreatedAt() {

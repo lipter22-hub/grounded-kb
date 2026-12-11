@@ -11,12 +11,17 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zhiyuan.kb.document.entity.DocumentEntity;
 import com.zhiyuan.kb.document.mapper.DocumentMapper;
+import com.zhiyuan.kb.embedding.EmbeddingClient;
+import com.zhiyuan.kb.embedding.EmbeddingException;
 import com.zhiyuan.kb.storage.FileStorage;
 import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.UncheckedIOException;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -38,17 +43,20 @@ import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
 /**
- * 端到端集成测试：真实 PostgreSQL(pgvector) 容器 + Flyway + 上传 → 异步解析 → 切块 → 查询接口。
+ * 端到端集成测试：真实 PostgreSQL(pgvector) 容器 + Flyway + 上传 → 异步解析 → 切块 → 向量化 → 查询接口。
  *
- * <p>文件存储替换为内存实现（{@link InMemoryFileStorage}），不访问真实阿里云 OSS；
+ * <p>文件存储替换为内存实现（{@link InMemoryFileStorage}），向量化替换为桩实现
+ * （{@link StubEmbeddingClient}），不访问真实阿里云 OSS / DashScope；
  * 本机没有 Docker 时整类自动跳过，不影响单元测试。</p>
  */
 @Testcontainers(disabledWithoutDocker = true)
-@SpringBootTest(properties = "app.oss.enabled=false")
+@SpringBootTest(properties = {"app.oss.enabled=false", "app.embedding.enabled=false"})
 @AutoConfigureMockMvc
 class DocumentUploadIntegrationTest {
 
     private static final int ASYNC_TIMEOUT_SECONDS = 15;
+
+    private static final int EMBEDDING_DIMENSIONS = 1024;
 
     @Container
     static final PostgreSQLContainer<?> POSTGRES = new PostgreSQLContainer<>("pgvector/pgvector:pg17");
@@ -76,12 +84,18 @@ class DocumentUploadIntegrationTest {
     private FileStorage fileStorage;
 
     @TestConfiguration
-    static class InMemoryStorageConfig {
+    static class TestDoublesConfig {
 
         @Bean
         @Primary
         FileStorage inMemoryFileStorage() {
             return new InMemoryFileStorage();
+        }
+
+        @Bean
+        @Primary
+        EmbeddingClient stubEmbeddingClient() {
+            return new StubEmbeddingClient();
         }
     }
 
@@ -100,35 +114,45 @@ class DocumentUploadIntegrationTest {
 
         Integer appliedMigrations = jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM flyway_schema_history WHERE success = true", Integer.class);
-        assertThat(appliedMigrations).isGreaterThanOrEqualTo(2);
+        assertThat(appliedMigrations).isGreaterThanOrEqualTo(3);
 
-        // V2 迁移后列名应为 storage_key
+        // V2：stored_path → storage_key；V3：加 embedded_at + HNSW 索引
         Integer passedV2 = jdbcTemplate.queryForObject("""
                 SELECT count(*) FROM flyway_schema_history WHERE version = '2' AND success = true
                 """, Integer.class);
         assertThat(passedV2).isEqualTo(1);
+        Integer passedV3 = jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM flyway_schema_history WHERE version = '3' AND success = true
+                """, Integer.class);
+        assertThat(passedV3).isEqualTo(1);
+        Integer embeddedAtIndex = jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM pg_indexes
+                WHERE tablename = 'document_chunk' AND indexname = 'idx_document_chunk_embedding'
+                """, Integer.class);
+        assertThat(embeddedAtIndex).isEqualTo(1);
     }
 
     @Test
-    void upload_markdown_parsedAndChunked() throws Exception {
+    void upload_markdown_parsedChunkedAndEmbedded() throws Exception {
         String text = "# 知源知识库\n\nDay 1 上传验收。";
         byte[] content = text.getBytes(StandardCharsets.UTF_8);
         long documentId = uploadAndGetId(new MockMultipartFile(
                 "file", "验收文档.md", "text/markdown", content));
 
-        DocumentEntity entity = awaitStatus(documentId, DocumentStatus.CHUNKED);
+        DocumentEntity entity = awaitStatus(documentId, DocumentStatus.EMBEDDED);
         assertThat(entity.getOriginalName()).isEqualTo("验收文档.md");
         assertThat(entity.getSizeBytes()).isEqualTo(content.length);
+        assertThat(entity.getEmbeddedAt()).isNotNull();
 
         // 原始对象应写入 FileStorage，且能读回原文
         String key = entity.getStorageKey();
         assertThat(key).startsWith("documents/");
         assertThat(readAllBytes(fileStorage.open(key))).isEqualTo(content);
 
-        // 详情接口：状态 CHUNKED、chunk 数 > 0
+        // 详情接口：状态 EMBEDDED、chunk 数 > 0
         mockMvc.perform(get("/api/documents/{id}", documentId))
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.data.status").value("CHUNKED"))
+                .andExpect(jsonPath("$.data.status").value("EMBEDDED"))
                 .andExpect(jsonPath("$.data.chunkCount").value(1));
 
         // 切块接口：内容与 metadata 来自解析器
@@ -138,6 +162,18 @@ class DocumentUploadIntegrationTest {
                 .andExpect(jsonPath("$.data.items[0].chunkIndex").value(0))
                 .andExpect(jsonPath("$.data.items[0].content").value("Day 1 上传验收。"))
                 .andExpect(jsonPath("$.data.items[0].metadata").value(org.hamcrest.Matchers.containsString("知源知识库")));
+
+        // 向量已落库：数量 = chunk 数、维度 = 1024
+        Integer embeddedChunks = jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM document_chunk
+                WHERE document_id = ? AND embedding IS NOT NULL
+                """, Integer.class, documentId);
+        assertThat(embeddedChunks).isEqualTo(1);
+        Integer dimensions = jdbcTemplate.queryForObject("""
+                SELECT vector_dims(embedding) FROM document_chunk
+                WHERE document_id = ? ORDER BY chunk_index LIMIT 1
+                """, Integer.class, documentId);
+        assertThat(dimensions).isEqualTo(EMBEDDING_DIMENSIONS);
 
         // 列表接口应包含该文档
         JsonNode list = objectMapper.readTree(mockMvc.perform(get("/api/documents"))
@@ -162,11 +198,31 @@ class DocumentUploadIntegrationTest {
     }
 
     @Test
+    void upload_embeddingFailure_marksDocumentFailed() throws Exception {
+        String text = "embedding-fail 的文本";
+        long documentId = uploadAndGetId(new MockMultipartFile(
+                "file", "embedding-fail.txt", "text/plain", text.getBytes(StandardCharsets.UTF_8)));
+
+        DocumentEntity failed = awaitStatus(documentId, DocumentStatus.FAILED);
+        assertThat(failed.getErrorMessage()).contains("向量化失败");
+
+        // 切块已落库（CHUNKED 先提交），但向量为空，状态不再前进
+        Long chunkCount = jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM document_chunk WHERE document_id = ?", Long.class, documentId);
+        assertThat(chunkCount).isPositive();
+        Integer embeddedChunks = jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM document_chunk
+                WHERE document_id = ? AND embedding IS NOT NULL
+                """, Integer.class, documentId);
+        assertThat(embeddedChunks).isZero();
+    }
+
+    @Test
     void reparse_failedDocument_succeeds() throws Exception {
         String text = "# 标题\n\n重试后成功解析。";
         long documentId = uploadAndGetId(new MockMultipartFile(
                 "file", "retry.md", "text/markdown", text.getBytes(StandardCharsets.UTF_8)));
-        awaitStatus(documentId, DocumentStatus.CHUNKED);
+        awaitStatus(documentId, DocumentStatus.EMBEDDED);
 
         // 手动把状态改成 FAILED，模拟一次失败后的重试
         jdbcTemplate.update("UPDATE document SET status = 'FAILED', error_message = '手动模拟失败' WHERE id = ?",
@@ -175,17 +231,22 @@ class DocumentUploadIntegrationTest {
         mockMvc.perform(post("/api/documents/{id}/parse", documentId))
                 .andExpect(status().isOk());
 
-        awaitStatus(documentId, DocumentStatus.CHUNKED);
+        awaitStatus(documentId, DocumentStatus.EMBEDDED);
         Long chunkCount = jdbcTemplate.queryForObject(
                 "SELECT count(*) FROM document_chunk WHERE document_id = ?", Long.class, documentId);
+        Integer embeddedChunks = jdbcTemplate.queryForObject("""
+                SELECT count(*) FROM document_chunk
+                WHERE document_id = ? AND embedding IS NOT NULL
+                """, Integer.class, documentId);
         assertThat(chunkCount).isPositive();
+        assertThat(embeddedChunks.longValue()).isEqualTo(chunkCount);
     }
 
     @Test
-    void reparse_chunkedDocument_returns409() throws Exception {
+    void reparse_embeddedDocument_returns409() throws Exception {
         long documentId = uploadAndGetId(new MockMultipartFile(
                 "file", "conflict.md", "text/markdown", "# 标题\n\n已经切块完成。".getBytes(StandardCharsets.UTF_8)));
-        awaitStatus(documentId, DocumentStatus.CHUNKED);
+        awaitStatus(documentId, DocumentStatus.EMBEDDED);
 
         mockMvc.perform(post("/api/documents/{id}/parse", documentId))
                 .andExpect(status().isConflict())
@@ -303,6 +364,32 @@ class DocumentUploadIntegrationTest {
                 return "";
             }
             return fileName.substring(dot + 1).toLowerCase(java.util.Locale.ROOT);
+        }
+    }
+
+    /**
+     * 桩版向量化：固定 1024 维、按文本 hash 填满同一数值，便于断言「已写入且维度正确」。
+     * 文本包含 {@code embedding-fail} 时模拟向量化失败。
+     */
+    static final class StubEmbeddingClient implements EmbeddingClient {
+
+        @Override
+        public int dimensions() {
+            return EMBEDDING_DIMENSIONS;
+        }
+
+        @Override
+        public List<float[]> embedAll(List<String> texts) {
+            List<float[]> vectors = new ArrayList<>(texts.size());
+            for (String text : texts) {
+                if (text != null && text.contains("embedding-fail")) {
+                    throw new EmbeddingException("向量化失败(测试)");
+                }
+                float[] vector = new float[EMBEDDING_DIMENSIONS];
+                Arrays.fill(vector, Math.floorMod(text == null ? 0 : text.hashCode(), 100) / 100.0f);
+                vectors.add(vector);
+            }
+            return vectors;
         }
     }
 }

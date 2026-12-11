@@ -39,3 +39,10 @@ app:
     access-key-id: ${ALIYUN_OSS_ACCESS_KEY_ID:}
     access-key-secret: ${ALIYUN_OSS_ACCESS_KEY_SECRET:}
     key-prefix: documents/
+  embedding:
+    enabled: true
+    base-url: https://dashscope.aliyuncs.com/compatible-mode/v1
+    model: text-embedding-v3
+    dimensions: 1024
+    batch-size: 10
+    api-key: ${DASHSCOPE_API_KEY:}
