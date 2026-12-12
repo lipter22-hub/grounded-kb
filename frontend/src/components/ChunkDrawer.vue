@@ -9,10 +9,10 @@ const props = defineProps({
 defineEmits(['close'])
 
 const size = 10
-const loading = ref(false)
+const loading = ref(true)
 const error = ref('')
 const page = ref(1)
-const data = ref(null)
+const data = ref({ total: 0, items: [], totalPages: 0 })
 
 const totalPages = computed(() => (data.value ? data.value.totalPages : 0))
 
@@ -48,7 +48,7 @@ onMounted(() => load(1))
       <div class="drawer-head">
         <div>
           <h3>切块预览</h3>
-          <p>{{ props.document.originalName }} · 共 {{ data ? data.total : '…' }} 块</p>
+          <p>{{ props.document.originalName }} · 共 {{ data.total }} 块</p>
         </div>
         <button class="close-btn" title="关闭" @click="$emit('close')">✕</button>
       </div>
