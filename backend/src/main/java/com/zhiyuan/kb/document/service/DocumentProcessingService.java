@@ -118,7 +118,9 @@ public class DocumentProcessingService {
 
     /** 解析 → 切块（落库，状态 CHUNKED） → 向量化（落库，状态 EMBEDDED）。 */
     private void parseAndPersist(DocumentEntity document) {
+        // 看看文件是什么后缀名
         String extension = DocumentService.extensionOf(document.getOriginalName());
+        // 查看是否能找到后缀名 相当于增强for循环遍历
         DocumentParser parser = parsers.stream()
                 .filter(candidate -> candidate.supports(extension))
                 .findFirst()
@@ -135,6 +137,7 @@ public class DocumentProcessingService {
     }
 
     private byte[] readContent(DocumentEntity document) {
+        // InputStream in = fileStorage.open(document.getStorageKey()) 这个放到括号里面是因为需要手动关闭 放到 try 里面会自动关闭
         try (InputStream in = fileStorage.open(document.getStorageKey())) {
             return in.readAllBytes();
         } catch (IOException e) {

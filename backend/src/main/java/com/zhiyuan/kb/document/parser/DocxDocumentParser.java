@@ -53,6 +53,7 @@ public class DocxDocumentParser implements DocumentParser {
         try (XWPFDocument document = new XWPFDocument(new ByteArrayInputStream(content))) {
             List<ParsedBlock> blocks = new ArrayList<>();
             String currentHeading = null; // 当前章节标题
+
             int paragraphCount = 0;
             // 遍历word文档里面的内容
             for (IBodyElement element : document.getBodyElements()) {
@@ -62,6 +63,7 @@ public class DocxDocumentParser implements DocumentParser {
                     if (text == null || text.isBlank()) {
                         continue;
                     }
+                    // 去除首尾空白符
                     String trimmed = text.strip();
                     if (isHeading(paragraph, document)) {
                         // 标题：先更新"当前标题"，标题文字本身也作为正文块保留
