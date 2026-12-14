@@ -1,0 +1,46 @@
+# Docker 构建上下文忽略清单（构建上下文 = 仓库根目录，见 backend/Dockerfile）
+# 目标：只把构建真正需要的源码、依赖清单与评测报告送进 daemon，避免把本机产物/数据/密钥打进镜像。
+
+# 版本控制与 IDE
+.git
+.gitignore
+.idea
+**/.idea
+.vscode
+**/.vscode
+*.iml
+**/*.iml
+
+# 构建产物与本机依赖（镜像内重新构建；不要复用宿主机产物）
+**/target
+**/dist
+**/node_modules
+**/.pnpm-store
+**/.vite
+
+# 运行期数据、日志、临时文件（上传文件走数据卷，不打进镜像）
+data
+**/data
+tmp
+**/tmp
+logs
+**/logs
+*.log
+**/*.log
+*.pid
+
+# 本地环境变量与密钥（禁止烘焙进镜像；compose 运行期通过环境变量注入）
+.env
+**/.env
+.env.*
+**/.env.*
+
+# 文档与仓库元数据（镜像不需要；frontend 源码与 backend 源码不受影响）
+docs
+**/*.md
+.github
+scripts
+
+# 其他系统杂物
+.DS_Store
+Thumbs.db

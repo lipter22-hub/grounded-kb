@@ -1,3 +1,29 @@
+# 知源知识库（grounded-kb）一键演示编排：app + postgres(pgvector) + redis
+#
+# 快速开始（在 backend/ 目录执行）：
+#   cp .env.example .env        # 填入 DASHSCOPE_API_KEY；如有工作空间网关地址也写在这里
+#   docker compose up -d --build
+#   打开 http://localhost:8080
+#
+# 约定（重要）：
+# - compose 只对「本目录（backend/）」的 .env 做变量插值；仓库根目录的 .env 不会被 compose 读取
+#   （根 .env.example 仅供本地直接跑 java 时参考）。DASHSCOPE_API_KEY 也可以先在 shell 里 export：
+#   PowerShell: $env:DASHSCOPE_API_KEY="sk-..."    Bash: export DASHSCOPE_API_KEY=...
+# - 8080 被占用时：APP_PORT=18080 docker compose up -d --build
+#   PowerShell: $env:APP_PORT=18080; docker compose up -d --build
+# - 可选网关地址 EMBEDDING_BASE_URL / RERANK_BASE_URL / CHAT_BASE_URL 来自 shell 或 backend/.env；
+#   未设置时使用 application.yml 中的 DashScope 公共端点默认值（这里显式给出相同默认值，
+#   避免用空字符串覆盖后端默认值，同时保证 backend/.env 中的覆盖值能传进容器）。
+# - 默认本地磁盘存储（STORAGE_TYPE=local，上传原件持久化到卷 grounded_data:/app/data）与 Redis
+#   （热点缓存 + 分布式限流；Redis 不可用时应用会自动降级）。
+# - 拉不动 Docker Hub 时，可覆盖基础镜像后构建（本地已有镜像时直接命中缓存）：
+#     PowerShell:
+#       $env:DOCKER_NODE_IMAGE="docker.1ms.run/library/node:20-alpine"
+#       $env:DOCKER_MAVEN_IMAGE="docker.1ms.run/library/maven:3.9-eclipse-temurin-21"
+#       $env:DOCKER_JRE_IMAGE="eclipse-temurin:21-jre-alpine"
+#       docker compose build
+# - 清理：docker compose down（保留数据卷）；docker compose down -v 才会删除数据卷（慎用）。
+
 name: grounded-kb
 
 services:
@@ -17,6 +43,74 @@ services:
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 10s
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    container_name: grounded-kb-redis
+    # 开启 AOF 持久化，重启后缓存/限流状态不丢（缓存可重建，开 AOF 主要为了演示稳定）
+    command: ["redis-server", "--appendonly", "yes"]
+    ports:
+      - "6379:6379"
+    volumes:
+      - grounded_redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    restart: unless-stopped
+
+  app:
+    build:
+      context: ..
+      dockerfile: backend/Dockerfile
+      args:
+        # 可通过环境变量覆盖基础镜像（默认 Docker Hub 官方镜像）
+        NODE_IMAGE: ${DOCKER_NODE_IMAGE:-node:20-alpine}
+        MAVEN_IMAGE: ${DOCKER_MAVEN_IMAGE:-maven:3.9-eclipse-temurin-21}
+        JRE_IMAGE: ${DOCKER_JRE_IMAGE:-eclipse-temurin:21-jre-alpine}
+        # 可选：npm / Maven 镜像源（默认留空走官方源）
+        NPM_REGISTRY: ${NPM_REGISTRY:-}
+        MAVEN_MIRROR_URL: ${MAVEN_MIRROR_URL:-}
+    image: grounded-kb-app:latest
+    container_name: grounded-kb-app
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    ports:
+      # 宿主机端口默认 8080；被占用时用 APP_PORT 覆盖（例如 APP_PORT=18080）
+      - "${APP_PORT:-8080}:8080"
+    environment:
+      # --- 数据库（compose 网络内主机名 postgres）---
+      DB_URL: jdbc:postgresql://postgres:5432/grounded_kb
+      DB_USER: grounded
+      DB_PASSWORD: grounded
+      # --- Redis：热点缓存 + 分布式限流；不可用时应用自动降级 ---
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: "6379"
+      REDIS_ENABLED: "true"
+      # --- 存储：容器内本地磁盘（挂卷 /app/data 持久化上传原件），无需 OSS 凭据 ---
+      STORAGE_TYPE: local
+      STORAGE_LOCAL_PATH: /app/data/documents
+      OSS_ENABLED: "false"
+      # --- 前端静态资源由后端托管：镜像内 /app/frontend/dist + jar 内 classpath:/static/ 兜底 ---
+      SPRING_WEB_RESOURCES_STATIC_LOCATIONS: "file:/app/frontend/dist/,classpath:/static/"
+      # --- 模型调用密钥（必填）：来自 shell 环境变量或 backend/.env（compose 插值）---
+      DASHSCOPE_API_KEY: ${DASHSCOPE_API_KEY:-}
+      # --- 可选网关地址：来自 shell 或 backend/.env；默认与后端内置 DashScope 公共端点一致 ---
+      EMBEDDING_BASE_URL: ${EMBEDDING_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+      RERANK_BASE_URL: ${RERANK_BASE_URL:-https://dashscope.aliyuncs.com}
+      CHAT_BASE_URL: ${CHAT_BASE_URL:-https://dashscope.aliyuncs.com/compatible-mode/v1}
+    volumes:
+      # 本地存储根目录：/app/data/documents 存上传原件；容器重建后上传文件仍在
+      - grounded_data:/app/data
+    restart: unless-stopped
 
 volumes:
   grounded_pgdata:
+  grounded_redisdata:
+  grounded_data:
