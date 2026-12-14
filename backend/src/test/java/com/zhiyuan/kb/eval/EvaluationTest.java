@@ -69,6 +69,8 @@ import org.testcontainers.junit.jupiter.Testcontainers;
 @Testcontainers(disabledWithoutDocker = true)
 @SpringBootTest(properties = {
         "app.oss.enabled=false",
+        // 离线评测是单轮问答：关闭多轮会话，避免评测请求创建会话/写历史（不改动评测断言）。
+        "app.conversation.enabled=false",
         "app.embedding.enabled=true",
         "app.rerank.enabled=true",
         "app.chat.enabled=true",

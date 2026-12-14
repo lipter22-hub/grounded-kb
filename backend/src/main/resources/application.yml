@@ -18,6 +18,13 @@ spring:
   flyway:
     enabled: true
     locations: classpath:db/migration
+  data:
+    redis:
+      # 仅在 REDIS_ENABLED=true 时才会真正访问 Redis；不可用时缓存/限流自动降级
+      host: ${SPRING_DATA_REDIS_HOST:localhost}
+      port: ${SPRING_DATA_REDIS_PORT:6379}
+      timeout: 2s
+      connect-timeout: 2s
 
 server:
   port: ${SERVER_PORT:8080}
@@ -27,13 +34,49 @@ management:
   endpoints:
     web:
       exposure:
-        include: health,info
+        include: health,info,metrics,prometheus
   endpoint:
     health:
       # 不向匿名访问者暴露数据源/磁盘等健康细节（Actuator 默认也不展示，这里显式收紧）
       show-details: never
+  metrics:
+    tags:
+      application: grounded-kb
+  health:
+    # Redis 默认不启用（REDIS_ENABLED=false）时，不把 Redis 纳入健康检查，避免本地无 Redis 时显示 DOWN
+    redis:
+      enabled: ${REDIS_ENABLED:false}
+
+logging:
+  pattern:
+    # 每个请求由 TraceIdFilter 生成 traceId 写入 MDC，日志行自动带上，便于串联一次问答的完整日志
+    level: "%5p [%X{traceId:-}]"
 
 app:
+  storage:
+    # oss：阿里云 OSS（默认）；local：本地磁盘（容器/无 OSS 凭据时一键演示用）
+    type: ${STORAGE_TYPE:oss}
+    local-path: ${STORAGE_LOCAL_PATH:data/documents}
+  redis:
+    # 总开关：打开后启用 Redis 热点缓存、分布式限流、并发防击穿锁；Redis 不可用时自动降级
+    enabled: ${REDIS_ENABLED:false}
+  cache:
+    ttl-seconds: ${CACHE_TTL_SECONDS:3600}
+    negative-ttl-seconds: ${CACHE_NEGATIVE_TTL_SECONDS:60}
+    lock-ttl-ms: ${CACHE_LOCK_TTL_MS:5000}
+    lock-wait-ms: ${CACHE_LOCK_WAIT_MS:800}
+  conversation:
+    enabled: ${CONVERSATION_ENABLED:true}
+    # 进 prompt 的最近消息条数（1 轮=2 条：user + assistant）
+    max-history-messages: ${CONVERSATION_MAX_HISTORY_MESSAGES:6}
+    # 未摘要消息数超过该阈值时，把较早的消息压缩成摘要（保留最近 summary-keep 条原文）
+    summary-threshold: ${CONVERSATION_SUMMARY_THRESHOLD:8}
+    summary-keep: ${CONVERSATION_SUMMARY_KEEP:4}
+    rewrite-enabled: ${CONVERSATION_REWRITE_ENABLED:true}
+  agent:
+    enabled: ${AGENT_ENABLED:true}
+    max-steps: ${AGENT_MAX_STEPS:4}
+    tool-output-max-chars: ${AGENT_TOOL_OUTPUT_MAX_CHARS:300}
   chunk:
     max-chars: 500
     overlap-chars: 50
@@ -84,6 +127,8 @@ app:
     window-seconds: ${RATE_LIMIT_WINDOW_SECONDS:60}
     default-limit: ${RATE_LIMIT_DEFAULT_LIMIT:120}
     chat-limit: ${RATE_LIMIT_CHAT_LIMIT:20}
+    # Redis 分布式限流：开启后多实例共享限流计数，Redis 不可用时自动回退到内存限流
+    redis-enabled: ${RATE_LIMIT_REDIS_ENABLED:${REDIS_ENABLED:false}}
   evaluation:
     # 评测报告 JSON 路径：默认相对 backend/ 工作目录；打成 jar 部署时用 EVAL_REPORT_PATH
     # 指向绝对路径，或改为 classpath: 前缀读取打包进 classpath 的报告。

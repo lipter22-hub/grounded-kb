@@ -12,6 +12,7 @@ import java.net.InetSocketAddress;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -32,6 +33,9 @@ class DashScopeLlmClientTest {
     private final AtomicInteger requestCount = new AtomicInteger();
     private final AtomicInteger forcedStatus = new AtomicInteger();
     private volatile String lastBody;
+    private volatile String toolResponse = """
+            {"choices":[{"message":{"content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"knowledge_search","arguments":"{\\"query\\":\\"Recall@5\\"}"}}]}}]}
+            """;
 
     @BeforeEach
     void startServer() throws IOException {
@@ -74,6 +78,94 @@ class DashScopeLlmClientTest {
         assertThat(lastBody).contains("\"stream\":true");
     }
 
+    // ---------------------------------------------------------------- Agent 工具调用（非流式 completeWithTools）
+
+    @Test
+    void completeWithTools_parsesToolCallsAndSendsOpenAiCompatiblePayload() {
+        List<Map<String, Object>> messages = List.of(
+                Map.of("role", "user", "content", "Recall@5 怎么计算"),
+                Map.of("role", "assistant", "content", "先查一下知识库"));
+        List<Map<String, Object>> tools = List.of(Map.of(
+                "type", "function",
+                "function", Map.of(
+                        "name", "knowledge_search",
+                        "description", "检索知识库",
+                        "parameters", Map.of("type", "object", "properties", Map.of()))));
+
+        LlmToolResponse response = newClient().completeWithTools("系统提示", messages, tools);
+
+        assertThat(response.content()).isNull();
+        assertThat(response.hasToolCalls()).isTrue();
+        assertThat(response.toolCalls()).hasSize(1);
+        LlmToolCall call = response.toolCalls().get(0);
+        assertThat(call.id()).isEqualTo("call_1");
+        assertThat(call.name()).isEqualTo("knowledge_search");
+        assertThat(call.arguments()).isEqualTo("{\"query\":\"Recall@5\"}");
+        // 请求体：model / system+上下文 messages / tools / tool_choice=auto / temperature / max_tokens / 非流式
+        assertThat(lastBody).contains(
+                "\"model\":\"qwen3.7-flash\"",
+                "\"tool_choice\":\"auto\"",
+                "\"tools\":[",
+                "\"stream\":false",
+                "\"temperature\":0.2",
+                "\"max_tokens\":128",
+                "\"role\":\"system\"",
+                "\"content\":\"系统提示\"",
+                "\"role\":\"user\"",
+                "\"content\":\"Recall@5 怎么计算\"",
+                "\"role\":\"assistant\"",
+                "\"content\":\"先查一下知识库\"");
+    }
+
+    @Test
+    void completeWithTools_parsesFinalContentWithoutToolCalls() {
+        toolResponse = "{\"choices\":[{\"message\":{\"content\":\"最终答案[1]\"}}]}";
+
+        LlmToolResponse response = newClient().completeWithTools("系统提示",
+                List.of(Map.of("role", "user", "content", "问题")), List.of());
+
+        assertThat(response.content()).isEqualTo("最终答案[1]");
+        assertThat(response.hasToolCalls()).isFalse();
+        assertThat(response.toolCalls()).isEmpty();
+        assertThat(lastBody).contains("\"tool_choice\":\"auto\"", "\"tools\":[]");
+    }
+
+    @Test
+    void completeWithTools_toolCallMissingIdAndArguments_fallsBackToDefaults() {
+        toolResponse = "{\"choices\":[{\"message\":{\"content\":null,\"tool_calls\":"
+                + "[{\"type\":\"function\",\"function\":{\"name\":\"current_time\"}}]}}]}";
+
+        LlmToolResponse response = newClient().completeWithTools("系统提示",
+                List.of(Map.of("role", "user", "content", "现在几点")), List.of());
+
+        assertThat(response.hasToolCalls()).isTrue();
+        LlmToolCall call = response.toolCalls().get(0);
+        assertThat(call.id()).isEqualTo("call_1");
+        assertThat(call.name()).isEqualTo("current_time");
+        assertThat(call.arguments()).isEqualTo("{}");
+    }
+
+    @Test
+    void completeWithTools_httpError_throwsLlmException() {
+        forcedStatus.set(500);
+
+        assertThatThrownBy(() -> newClient().completeWithTools("系统提示",
+                List.of(Map.of("role", "user", "content", "问题")), List.of()))
+                .isInstanceOf(LlmException.class)
+                .hasMessageContaining("500");
+        assertThat(requestCount.get()).isEqualTo(1);
+    }
+
+    @Test
+    void completeWithTools_emptyContentAndNoToolCalls_throwsLlmException() {
+        toolResponse = "{\"choices\":[{\"message\":{\"content\":\"\"}}]}";
+
+        assertThatThrownBy(() -> newClient().completeWithTools("系统提示",
+                List.of(Map.of("role", "user", "content", "问题")), List.of()))
+                .isInstanceOf(LlmException.class)
+                .hasMessageContaining("为空");
+    }
+
     @Test
     void constructor_failsFastWhenApiKeyMissing() {
         assertThatThrownBy(() -> new DashScopeLlmClient(
@@ -111,6 +203,10 @@ class DashScopeLlmClientTest {
                     + "data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\n"
                     + "data: [DONE]\n\n";
             respond(exchange, 200, "text/event-stream", sse);
+            return;
+        }
+        if (lastBody.contains("\"tool_choice\":\"auto\"")) {
+            respond(exchange, 200, "application/json", toolResponse);
             return;
         }
         respond(exchange, 200, "application/json",

@@ -43,8 +43,9 @@ class ChatControllerTest {
     @Test
     void ask_returnsUnifiedResponse() throws Exception {
         ChatCitation citation = new ChatCitation(1, 10L, 20L, "文档.md", 3, "标题", "原文");
-        when(chatService.ask("问题", null))
-                .thenReturn(new ChatResponse("问题", false, "回答[1]", List.of(citation), 15L));
+        when(chatService.ask("问题", null, null))
+                .thenReturn(new ChatResponse("问题", false, "回答[1]", List.of(citation), 15L,
+                        "42", "改写后的问题", false));
 
         MvcResult result = mockMvc.perform(post("/api/chat")
                         .contentType(MediaType.APPLICATION_JSON)
@@ -58,11 +59,34 @@ class ChatControllerTest {
         assertThat(body.path("data").path("answer").asText()).isEqualTo("回答[1]");
         assertThat(body.path("data").path("citations").get(0).path("documentName").asText())
                 .isEqualTo("文档.md");
+        // 新增字段：conversationId / rewrittenQuery / cached（与前端 api.js 对齐）
+        assertThat(body.path("data").path("conversationId").asText()).isEqualTo("42");
+        assertThat(body.path("data").path("rewrittenQuery").asText()).isEqualTo("改写后的问题");
+        assertThat(body.path("data").path("cached").asBoolean()).isFalse();
+    }
+
+    @Test
+    void ask_withConversationId_passesConversationIdToService() throws Exception {
+        when(chatService.ask("追问", 3, "42"))
+                .thenReturn(new ChatResponse("追问", false, "回答[1]", List.of(), 8L,
+                        "42", null, true));
+
+        MvcResult result = mockMvc.perform(post("/api/chat")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("{\"question\":\"追问\",\"topK\":3,\"conversationId\":\"42\"}"
+                                .getBytes(StandardCharsets.UTF_8)))
+                .andExpect(status().isOk())
+                .andReturn();
+
+        JsonNode data = objectMapper.readTree(result.getResponse().getContentAsByteArray()).path("data");
+        assertThat(data.path("conversationId").asText()).isEqualTo("42");
+        assertThat(data.path("cached").asBoolean()).isTrue();
+        assertThat(data.path("rewrittenQuery").isNull()).isTrue();
     }
 
     @Test
     void ask_blankQuestion_returns400() throws Exception {
-        when(chatService.ask("", null))
+        when(chatService.ask("", null, null))
                 .thenThrow(new BusinessException(HttpStatus.BAD_REQUEST, "问题不能为空"));
 
         mockMvc.perform(post("/api/chat")
@@ -77,7 +101,7 @@ class ChatControllerTest {
         emitter.send(SseEmitter.event().name("done")
                 .data("{\"answer\":\"好\"}", MediaType.APPLICATION_JSON));
         emitter.complete();
-        when(chatService.stream("问题", null)).thenReturn(emitter);
+        when(chatService.stream("问题", null, null)).thenReturn(emitter);
 
         MvcResult result = mockMvc.perform(post("/api/chat/stream")
                         .contentType(MediaType.APPLICATION_JSON)

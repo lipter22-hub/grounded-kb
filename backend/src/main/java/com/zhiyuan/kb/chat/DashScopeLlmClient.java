@@ -9,6 +9,7 @@ import java.io.IOException;
 import java.io.InputStream;
 import java.io.InputStreamReader;
 import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
@@ -83,6 +84,55 @@ public class DashScopeLlmClient implements LlmClient {
         return content.asText();
     }
 
+    /**
+     * 带工具调用的同步补全（Agent 模式用）：请求体额外携带 OpenAI 兼容的 {@code tools} 与
+     * {@code tool_choice=auto}，解析 {@code choices[0].message.content} 与 {@code tool_calls}。
+     *
+     * <p>与 {@link #complete} 的区别：模型可能只返回工具调用而不返回文本（content 为空），
+     * 因此这里不把空 content 当作错误；只有「既无文本又无工具调用」时才抛 {@link LlmException}。</p>
+     */
+    @Override
+    public LlmToolResponse completeWithTools(String systemPrompt, List<Map<String, Object>> messages,
+                                             List<Map<String, Object>> tools) {
+        String raw;
+        try {
+            raw = restClient.post()
+                    .uri(CHAT_PATH)
+                    .contentType(MediaType.APPLICATION_JSON)
+                    .body(buildToolPayload(systemPrompt, messages, tools))
+                    .retrieve()
+                    .body(String.class);
+        } catch (RestClientResponseException e) {
+            throw new LlmException("大模型请求被拒绝（HTTP " + e.getStatusCode().value()
+                    + "）：" + e.getResponseBodyAsString(), e);
+        } catch (ResourceAccessException e) {
+            throw new LlmException("连接大模型服务失败：" + e.getMessage(), e);
+        }
+        JsonNode message = readTree(raw).path("choices").path(0).path("message");
+        JsonNode contentNode = message.path("content");
+        String content = contentNode.isTextual() ? contentNode.asText() : null;
+        List<LlmToolCall> toolCalls = new ArrayList<>();
+        JsonNode callsNode = message.path("tool_calls");
+        if (callsNode.isArray()) {
+            for (JsonNode callNode : callsNode) {
+                String name = callNode.path("function").path("name").asText(null);
+                if (name == null || name.isBlank()) {
+                    log.debug("忽略缺少 function.name 的 tool_call：{}", callNode);
+                    continue;
+                }
+                String id = callNode.path("id").asText(null);
+                if (id == null || id.isBlank()) {
+                    id = "call_" + (toolCalls.size() + 1);
+                }
+                toolCalls.add(new LlmToolCall(id, name, readArguments(callNode.path("function").path("arguments"))));
+            }
+        }
+        if ((content == null || content.isBlank()) && toolCalls.isEmpty()) {
+            throw new LlmException("大模型返回内容为空");
+        }
+        return new LlmToolResponse(content, toolCalls);
+    }
+
     @Override
     public void stream(String systemPrompt, String userPrompt, Consumer<String> onDelta) {
         try {
@@ -146,6 +196,44 @@ public class DashScopeLlmClient implements LlmClient {
         payload.put("max_tokens", properties.getMaxTokens());
         payload.put("stream", stream);
         return payload;
+    }
+
+    /** 组装带工具调用的请求体：system 提示词 + 传入的上下文消息 + tools（tool_choice=auto），非流式。 */
+    private Map<String, Object> buildToolPayload(String systemPrompt, List<Map<String, Object>> messages,
+                                                 List<Map<String, Object>> tools) {
+        List<Map<String, Object>> allMessages = new ArrayList<>();
+        allMessages.add(Map.of("role", "system", "content", systemPrompt));
+        if (messages != null) {
+            allMessages.addAll(messages);
+        }
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("model", properties.getModel());
+        payload.put("messages", allMessages);
+        payload.put("tools", tools == null ? List.of() : tools);
+        payload.put("tool_choice", "auto");
+        payload.put("temperature", properties.getTemperature());
+        payload.put("max_tokens", properties.getMaxTokens());
+        payload.put("stream", false);
+        return payload;
+    }
+
+    /**
+     * 读取 {@code function.arguments}：标准协议里是 JSON 字符串，这里兼容模型直接返回 JSON 对象的情况；
+     * 缺失/为空时回退成 {@code "{}"}，避免下游解析拿到 null。
+     */
+    private String readArguments(JsonNode argumentsNode) {
+        if (argumentsNode == null || argumentsNode.isMissingNode() || argumentsNode.isNull()) {
+            return "{}";
+        }
+        if (argumentsNode.isTextual()) {
+            String text = argumentsNode.asText();
+            return text == null || text.isBlank() ? "{}" : text;
+        }
+        try {
+            return objectMapper.writeValueAsString(argumentsNode);
+        } catch (JsonProcessingException e) {
+            throw new LlmException("大模型返回的工具参数不是合法 JSON", e);
+        }
     }
 
     private JsonNode readTree(String raw) {
