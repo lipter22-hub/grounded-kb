@@ -1,8 +1,13 @@
 package com.zhiyuan.kb.document.controller;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
@@ -10,6 +15,8 @@ import com.zhiyuan.kb.common.exception.BusinessException;
 import com.zhiyuan.kb.document.dto.DocumentUploadResponse;
 import com.zhiyuan.kb.document.service.DocumentService;
 import java.nio.charset.StandardCharsets;
+import java.util.List;
+import org.hamcrest.Matchers;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.WebMvcTest;
@@ -67,5 +74,40 @@ class DocumentControllerTest {
                 .andExpect(status().isUnsupportedMediaType())
                 .andExpect(jsonPath("$.code").value(415))
                 .andExpect(jsonPath("$.message").value("不支持的文件类型，仅支持 pdf、docx、txt、md"));
+    }
+
+    @Test
+    void delete_returnsUnifiedSuccessResponse() throws Exception {
+        mockMvc.perform(delete("/api/documents/1"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.message").value("success"))
+                .andExpect(jsonPath("$.data").isEmpty());
+        verify(documentService).deleteDocument(1L);
+    }
+
+    @Test
+    void delete_notFound_returns404() throws Exception {
+        doThrow(new BusinessException(HttpStatus.NOT_FOUND, "文档不存在: 99"))
+                .when(documentService).deleteDocument(99L);
+
+        mockMvc.perform(delete("/api/documents/99"))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(404))
+                .andExpect(jsonPath("$.message").value("文档不存在: 99"));
+    }
+
+    @Test
+    void responsesCarryTraceIdHeader() throws Exception {
+        when(documentService.listDocuments()).thenReturn(List.of());
+
+        // 未带请求头：生成 32 位 hex 并回写响应头
+        mockMvc.perform(get("/api/documents"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Trace-Id", Matchers.matchesPattern("[0-9a-f]{32}")));
+        // 合法请求头：原样复用
+        mockMvc.perform(get("/api/documents").header("X-Trace-Id", "trace-abc_1"))
+                .andExpect(status().isOk())
+                .andExpect(header().string("X-Trace-Id", "trace-abc_1"));
     }
 }

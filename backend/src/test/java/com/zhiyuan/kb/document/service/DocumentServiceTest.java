@@ -5,11 +5,13 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.zhiyuan.kb.cache.AnswerCache;
 import com.zhiyuan.kb.common.exception.BusinessException;
 import com.zhiyuan.kb.document.DocumentStatus;
 import com.zhiyuan.kb.document.dto.DocumentResponse;
@@ -42,6 +44,7 @@ class DocumentServiceTest {
     private DocumentChunkMapper chunkMapper;
     private FileStorage fileStorage;
     private DocumentProcessingService processingService;
+    private AnswerCache answerCache;
     private DocumentService documentService;
 
     @BeforeEach
@@ -59,8 +62,9 @@ class DocumentServiceTest {
         when(fileStorage.store(any(InputStream.class), any(), anyLong(), any()))
                 .thenReturn(STORED_KEY);
         processingService = mock(DocumentProcessingService.class);
+        answerCache = mock(AnswerCache.class);
         documentService = new DocumentService(documentMapper, chunkMapper, fileStorage,
-                processingService, DataSize.ofMegabytes(20));
+                processingService, DataSize.ofMegabytes(20), answerCache);
     }
 
     @Test
@@ -236,6 +240,7 @@ class DocumentServiceTest {
                     assertThat(ex.getMessage()).contains("只有 UPLOADED/FAILED 可以重新解析");
                 });
         verify(processingService, never()).parseAsync(anyLong());
+        verify(answerCache, never()).bumpVersion();
     }
 
     @Test
@@ -245,6 +250,71 @@ class DocumentServiceTest {
         documentService.reparse(1L);
 
         verify(processingService).parseAsync(1L);
+        // 重新解析会重建语料：触发缓存失效
+        verify(answerCache).bumpVersion();
+    }
+
+    @Test
+    void deleteDocument_removesChunksMetadataFileAndInvalidatesCache() {
+        when(documentMapper.selectById(1L)).thenReturn(sampleDocument(1L, DocumentStatus.EMBEDDED));
+
+        documentService.deleteDocument(1L);
+
+        // 切块显式删除（不依赖外键级联）
+        verify(chunkMapper).delete(any());
+        verify(documentMapper).deleteById(1L);
+        verify(fileStorage).delete("documents/sample.md");
+        verify(answerCache).bumpVersion();
+    }
+
+    @Test
+    void deleteDocument_notFound_throws404AndChangesNothing() {
+        when(documentMapper.selectById(99L)).thenReturn(null);
+
+        assertThatThrownBy(() -> documentService.deleteDocument(99L))
+                .isInstanceOfSatisfying(BusinessException.class, ex -> {
+                    assertThat(ex.getStatus()).isEqualTo(HttpStatus.NOT_FOUND);
+                    assertThat(ex.getMessage()).contains("文档不存在");
+                });
+        verify(chunkMapper, never()).delete(any());
+        verify(documentMapper, never()).deleteById(anyLong());
+        verify(fileStorage, never()).delete(any());
+        verify(answerCache, never()).bumpVersion();
+    }
+
+    @Test
+    void deleteDocument_whenFileDeleteFails_stillSucceeds() {
+        when(documentMapper.selectById(1L)).thenReturn(sampleDocument(1L, DocumentStatus.UPLOADED));
+        doThrow(new IllegalStateException("oss down")).when(fileStorage).delete("documents/sample.md");
+
+        // 存储文件删除失败只记 warn，不影响数据库删除结果
+        documentService.deleteDocument(1L);
+
+        verify(documentMapper).deleteById(1L);
+        verify(answerCache).bumpVersion();
+    }
+
+    @Test
+    void deleteDocument_whenCacheBumpFails_stillSucceeds() {
+        when(documentMapper.selectById(1L)).thenReturn(sampleDocument(1L, DocumentStatus.UPLOADED));
+        doThrow(new IllegalStateException("redis down")).when(answerCache).bumpVersion();
+
+        // 缓存不可用不能导致删除失败
+        documentService.deleteDocument(1L);
+
+        verify(documentMapper).deleteById(1L);
+        verify(fileStorage).delete("documents/sample.md");
+    }
+
+    @Test
+    void deleteDocument_thenGetReturns404() {
+        when(documentMapper.selectById(1L)).thenReturn(sampleDocument(1L, DocumentStatus.EMBEDDED));
+        documentService.deleteDocument(1L);
+        when(documentMapper.selectById(1L)).thenReturn(null);
+
+        assertThatThrownBy(() -> documentService.getDocument(1L))
+                .isInstanceOfSatisfying(BusinessException.class,
+                        ex -> assertThat(ex.getStatus()).isEqualTo(HttpStatus.NOT_FOUND));
     }
 
     @Test

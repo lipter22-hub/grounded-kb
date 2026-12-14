@@ -9,7 +9,6 @@ import java.util.Iterator;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
-import org.springframework.stereotype.Component;
 
 /**
  * 单机滑动窗口限流器：为每个 key 维护统计窗口内的请求时间戳。
@@ -19,10 +18,10 @@ import org.springframework.stereotype.Component;
  * <p>内存治理（防止高基数 IP 把内存吃满）：
  * ① 每 {@link #CLEANUP_INTERVAL} 次请求做一次全量清扫，删除过期时间戳与已空的 key；
  * ② 活跃 key 数超过 {@link #MAX_KEYS} 时，按「最近一次请求时间」淘汰最旧的 key，保证内存有上界。
- * 单机演示足够；多实例部署时应换成 Redis 计数。</p>
+ * 单机演示足够；多实例部署时由 {@link RedisSlidingWindowRateLimiter} 承担计数，本类同时作为
+ * Redis 故障时的内存兜底。</p>
  */
-@Component
-public class SlidingWindowRateLimiter {
+public class SlidingWindowRateLimiter implements RateLimiter {
 
     /** 每多少次请求触发一次全量清扫。 */
     private static final int CLEANUP_INTERVAL = 64;
@@ -46,25 +45,41 @@ public class SlidingWindowRateLimiter {
      * @param window 统计窗口
      * @return true 表示放行，false 表示超限
      */
+    @Override
     public boolean tryAcquire(String key, int limit, Duration window) {
+        return tryAcquireWithRetryAfter(key, limit, window).allowed();
+    }
+
+    /**
+     * 尝试获取一个令牌；被拒绝时按「最早一次请求滑出窗口的时间」计算 Retry-After。
+     */
+    @Override
+    public RateLimitDecision tryAcquireWithRetryAfter(String key, int limit, Duration window) {
         if (limit <= 0) {
-            return true;
+            return RateLimitDecision.allow();
         }
         long now = clock.millis();
-        long windowMillis = window.toMillis();
+        long windowMillis = Math.max(0L, window.toMillis());
         long boundary = now - windowMillis;
         Deque<Long> times = requestTimes.computeIfAbsent(key, ignored -> new ArrayDeque<>());
+        long retryAfterMillis = 0L;
         synchronized (times) {
             evictExpired(times, boundary);
             if (times.size() >= limit) {
-                return false;
+                // 最早一次请求滑出窗口后才会空出名额（evictExpired 保证队首时间戳 > boundary）
+                long oldest = times.peekFirst() == null ? now : times.peekFirst();
+                retryAfterMillis = Math.max(1L, oldest + windowMillis - now);
+            } else {
+                times.addLast(now);
             }
-            times.addLast(now);
+        }
+        if (retryAfterMillis > 0L) {
+            return RateLimitDecision.reject((retryAfterMillis + 999L) / 1000L);
         }
         if (requestCounter.incrementAndGet() % CLEANUP_INTERVAL == 0) {
             cleanup(now, windowMillis);
         }
-        return true;
+        return RateLimitDecision.allow();
     }
 
     /** 当前保留的 key 数量（仅测试用）。 */

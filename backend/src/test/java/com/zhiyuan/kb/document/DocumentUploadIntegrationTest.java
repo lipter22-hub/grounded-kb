@@ -1,6 +1,8 @@
 package com.zhiyuan.kb.document;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
@@ -274,6 +276,51 @@ class DocumentUploadIntegrationTest {
         mockMvc.perform(post("/api/documents/{id}/parse", documentId))
                 .andExpect(status().isConflict())
                 .andExpect(jsonPath("$.code").value(409));
+    }
+
+    @Test
+    void deleteDocument_removesMetadataChunksAndStoredFile() throws Exception {
+        String text = "# 待删除文档\n\n删除后不应再出现在列表与详情中。";
+        byte[] content = text.getBytes(StandardCharsets.UTF_8);
+        long documentId = uploadAndGetId(new MockMultipartFile(
+                "file", "delete-me.md", "text/markdown", content));
+        DocumentEntity entity = awaitStatus(documentId, DocumentStatus.EMBEDDED);
+        String storageKey = entity.getStorageKey();
+        assertThat(readAllBytes(fileStorage.open(storageKey))).isEqualTo(content);
+
+        // DELETE 成功：统一响应 code=200
+        mockMvc.perform(delete("/api/documents/{id}", documentId))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.code").value(200))
+                .andExpect(jsonPath("$.message").value("success"));
+
+        // 详情 404
+        mockMvc.perform(get("/api/documents/{id}", documentId))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(404));
+
+        // 列表不再包含该文档
+        JsonNode list = objectMapper.readTree(mockMvc.perform(get("/api/documents"))
+                .andExpect(status().isOk())
+                .andReturn().getResponse().getContentAsString(StandardCharsets.UTF_8));
+        assertThat(containsDocument(list.path("data"), documentId)).isFalse();
+
+        // 切块与文档行均已删除
+        Integer chunks = jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM document_chunk WHERE document_id = ?", Integer.class, documentId);
+        assertThat(chunks).isZero();
+        Integer documents = jdbcTemplate.queryForObject(
+                "SELECT count(*) FROM document WHERE id = ?", Integer.class, documentId);
+        assertThat(documents).isZero();
+
+        // 存储文件已删除
+        assertThatThrownBy(() -> fileStorage.open(storageKey))
+                .isInstanceOf(IllegalStateException.class);
+
+        // 重复删除返回 404
+        mockMvc.perform(delete("/api/documents/{id}", documentId))
+                .andExpect(status().isNotFound())
+                .andExpect(jsonPath("$.code").value(404));
     }
 
     @Test

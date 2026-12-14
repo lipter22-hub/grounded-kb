@@ -6,7 +6,8 @@ import org.springframework.boot.context.properties.ConfigurationProperties;
  * 限流配置，对应 application.yml 的 app.rate-limit 节点。
  *
  * <p>采用「客户端 IP + 接口分组」的滑动窗口计数：问答接口 /api/chat/** 使用 chat-limit
- * （模型调用成本高，单独收紧），其余 /api/** 使用 default-limit。单机内存实现，适合当前单实例部署。</p>
+ * （模型调用成本高，单独收紧），其余 /api/** 使用 default-limit。默认单机内存实现；
+ * {@code redis-enabled=true} 时改用 Redis ZSET 分布式计数，多实例共享限流配额。</p>
  */
 @ConfigurationProperties(prefix = "app.rate-limit")
 public class RateLimitProperties {
@@ -22,6 +23,9 @@ public class RateLimitProperties {
 
     /** 问答接口 /api/chat/** 每窗口允许的请求数。 */
     private int chatLimit = 20;
+
+    /** 是否使用 Redis 分布式限流；false（默认）时使用单机内存滑动窗口。 */
+    private boolean redisEnabled = false;
 
     public boolean isEnabled() {
         return enabled;
@@ -53,5 +57,13 @@ public class RateLimitProperties {
 
     public void setChatLimit(int chatLimit) {
         this.chatLimit = chatLimit;
+    }
+
+    public boolean isRedisEnabled() {
+        return redisEnabled;
+    }
+
+    public void setRedisEnabled(boolean redisEnabled) {
+        this.redisEnabled = redisEnabled;
     }
 }

@@ -4,6 +4,8 @@ import com.baomidou.mybatisplus.core.toolkit.Wrappers;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import com.zhiyuan.kb.cache.AnswerCache;
+import com.zhiyuan.kb.cache.NoOpAnswerCache;
 import com.zhiyuan.kb.document.DocumentStatus;
 import com.zhiyuan.kb.document.chunk.ChunkDraft;
 import com.zhiyuan.kb.document.chunk.ChunkSplitter;
@@ -24,6 +26,7 @@ import java.time.OffsetDateTime;
 import java.util.List;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
@@ -37,6 +40,10 @@ import org.springframework.transaction.support.TransactionTemplate;
  *
  * <p>解析是耗时操作，入口 {@link #parseAsync(Long)} 由线程池异步执行；核心同步方法
  * {@link #process(Long)} 也可直接调用于手动重试/测试。</p>
+ *
+ * <p>语料变更（解析/向量化成功，或失败后切块可能已落库）时调用 {@link AnswerCache#bumpVersion()}
+ * 使问答缓存失效；缓存异常只告警，不影响文档处理结果。处理中文档被删除时：切块写入会因外键约束
+ * 失败、状态更新影响 0 行，均不会报错，也不会把已删除的文档写回。</p>
  */
 @Service
 public class DocumentProcessingService {
@@ -54,7 +61,9 @@ public class DocumentProcessingService {
     private final EmbeddingClient embeddingClient;
     private final TransactionTemplate transactionTemplate;
     private final ObjectMapper objectMapper;
+    private final AnswerCache answerCache;
 
+    /** 兼容旧调用方/单测的 8 参构造器：不接缓存（NoOp），不失效问答缓存。 */
     public DocumentProcessingService(DocumentMapper documentMapper,
                                      DocumentChunkMapper chunkMapper,
                                      FileStorage fileStorage,
@@ -63,6 +72,20 @@ public class DocumentProcessingService {
                                      EmbeddingClient embeddingClient,
                                      PlatformTransactionManager transactionManager,
                                      ObjectMapper objectMapper) {
+        this(documentMapper, chunkMapper, fileStorage, parsers, chunkSplitter, embeddingClient,
+                transactionManager, objectMapper, new NoOpAnswerCache());
+    }
+
+    @Autowired
+    public DocumentProcessingService(DocumentMapper documentMapper,
+                                     DocumentChunkMapper chunkMapper,
+                                     FileStorage fileStorage,
+                                     List<DocumentParser> parsers,
+                                     ChunkSplitter chunkSplitter,
+                                     EmbeddingClient embeddingClient,
+                                     PlatformTransactionManager transactionManager,
+                                     ObjectMapper objectMapper,
+                                     AnswerCache answerCache) {
         this.documentMapper = documentMapper;
         this.chunkMapper = chunkMapper;
         this.fileStorage = fileStorage;
@@ -71,6 +94,7 @@ public class DocumentProcessingService {
         this.embeddingClient = embeddingClient;
         this.transactionTemplate = new TransactionTemplate(transactionManager);
         this.objectMapper = objectMapper;
+        this.answerCache = answerCache;
     }
 
     /**
@@ -110,8 +134,12 @@ public class DocumentProcessingService {
 
         try {
             parseAndPersist(document);
+            // 切块与向量已落库：语料发生变更，旧答案立即失效
+            bumpCacheVersion("解析/向量化完成 id=" + documentId);
         } catch (RuntimeException e) {
             markFailed(documentId, e);
+            // 失败前切块可能已经落库（例如向量化失败时解析+切块已提交），语料已变，同样失效缓存
+            bumpCacheVersion("解析/向量化失败 id=" + documentId);
             throw e;
         }
     }
@@ -252,5 +280,17 @@ public class DocumentProcessingService {
         return message.length() > MAX_ERROR_MESSAGE_LENGTH
                 ? message.substring(0, MAX_ERROR_MESSAGE_LENGTH)
                 : message;
+    }
+
+    /**
+     * 递增问答缓存版本；缓存未启用/Redis 不可用时只记日志，不影响文档处理结果。
+     */
+    private void bumpCacheVersion(String reason) {
+        try {
+            answerCache.bumpVersion();
+            log.info("语料变更，已递增问答缓存版本（{}）", reason);
+        } catch (RuntimeException e) {
+            log.warn("递增问答缓存版本失败（{}），已忽略", reason, e);
+        }
     }
 }

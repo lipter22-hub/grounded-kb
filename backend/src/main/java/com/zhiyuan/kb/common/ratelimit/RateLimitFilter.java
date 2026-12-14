@@ -2,6 +2,7 @@ package com.zhiyuan.kb.common.ratelimit;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.zhiyuan.kb.common.api.ApiResponse;
+import com.zhiyuan.kb.metrics.QaMetrics;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -10,6 +11,7 @@ import java.io.IOException;
 import java.time.Duration;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.Ordered;
 import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpStatus;
@@ -34,12 +36,22 @@ public class RateLimitFilter extends OncePerRequestFilter {
     private static final Logger log = LoggerFactory.getLogger(RateLimitFilter.class);
 
     private final RateLimitProperties properties;
-    private final SlidingWindowRateLimiter rateLimiter;
+    private final RateLimiter rateLimiter;
+    private final QaMetrics qaMetrics;
     private final ObjectMapper objectMapper = new ObjectMapper();
 
-    public RateLimitFilter(RateLimitProperties properties, SlidingWindowRateLimiter rateLimiter) {
+    /**
+     * 兼容旧测试/手工构造的 2 参构造器（不记录限流指标）。
+     */
+    public RateLimitFilter(RateLimitProperties properties, RateLimiter rateLimiter) {
+        this(properties, rateLimiter, null);
+    }
+
+    @Autowired
+    public RateLimitFilter(RateLimitProperties properties, RateLimiter rateLimiter, QaMetrics qaMetrics) {
         this.properties = properties;
         this.rateLimiter = rateLimiter;
+        this.qaMetrics = qaMetrics;
     }
 
     @Override
@@ -56,20 +68,26 @@ public class RateLimitFilter extends OncePerRequestFilter {
         int limit = chat ? properties.getChatLimit() : properties.getDefaultLimit();
         String ip = clientIp(request);
 
-        if (!rateLimiter.tryAcquire(ip + ":" + group, limit, Duration.ofSeconds(properties.getWindowSeconds()))) {
+        RateLimitDecision decision = rateLimiter.tryAcquireWithRetryAfter(
+                group + ":" + ip, limit, Duration.ofSeconds(properties.getWindowSeconds()));
+        if (!decision.allowed()) {
             log.warn("触发限流 ip={}, path={}, group={}, limit={}/{}s",
                     ip, path, group, limit, properties.getWindowSeconds());
-            writeTooManyRequests(response);
+            if (qaMetrics != null) {
+                qaMetrics.recordRateLimitRejected(group);
+            }
+            writeTooManyRequests(response, decision.retryAfterSeconds());
             return;
         }
         filterChain.doFilter(request, response);
     }
 
-    private void writeTooManyRequests(HttpServletResponse response) throws IOException {
+    private void writeTooManyRequests(HttpServletResponse response, long retryAfterSeconds) throws IOException {
         response.setStatus(HttpStatus.TOO_MANY_REQUESTS.value());
         response.setCharacterEncoding("UTF-8");
         response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-        response.setHeader("Retry-After", String.valueOf(Math.max(1, properties.getWindowSeconds())));
+        long retryAfter = retryAfterSeconds > 0 ? retryAfterSeconds : Math.max(1, properties.getWindowSeconds());
+        response.setHeader("Retry-After", String.valueOf(retryAfter));
         objectMapper.writeValue(response.getWriter(),
                 ApiResponse.error(HttpStatus.TOO_MANY_REQUESTS.value(), "请求过于频繁，请稍后再试"));
         response.flushBuffer();

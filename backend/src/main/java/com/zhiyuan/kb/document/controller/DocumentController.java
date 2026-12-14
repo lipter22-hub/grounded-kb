@@ -8,6 +8,7 @@ import com.zhiyuan.kb.document.dto.DocumentUploadResponse;
 import com.zhiyuan.kb.document.service.DocumentService;
 import java.util.List;
 import org.springframework.http.MediaType;
+import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -17,7 +18,7 @@ import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.multipart.MultipartFile;
 
 /**
- * 文档接口：上传、列表、详情、切块分页、手动重新解析。
+ * 文档接口：上传、列表、详情、切块分页、手动重新解析、删除。
  */
 @RestController
 @RequestMapping("/api/documents")
@@ -73,5 +74,14 @@ public class DocumentController {
     @PostMapping("/{id}/parse")
     public ApiResponse<DocumentResponse> reparse(@PathVariable Long id) {
         return ApiResponse.success(documentService.reparse(id));
+    }
+
+    /**
+     * 删除文档（切块、元数据、存储文件一并清理，并使问答缓存失效）。不存在返回 404。
+     */
+    @DeleteMapping("/{id}")
+    public ApiResponse<Void> delete(@PathVariable Long id) {
+        documentService.deleteDocument(id);
+        return ApiResponse.success(null);
     }
 }

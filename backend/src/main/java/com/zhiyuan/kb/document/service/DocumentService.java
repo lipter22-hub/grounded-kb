@@ -1,6 +1,8 @@
 package com.zhiyuan.kb.document.service;
 
 import com.baomidou.mybatisplus.core.toolkit.Wrappers;
+import com.zhiyuan.kb.cache.AnswerCache;
+import com.zhiyuan.kb.cache.NoOpAnswerCache;
 import com.zhiyuan.kb.common.exception.BusinessException;
 import com.zhiyuan.kb.document.DocumentStatus;
 import com.zhiyuan.kb.document.dto.ChunkPageResponse;
@@ -25,14 +27,19 @@ import java.util.Map;
 import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.unit.DataSize;
 import org.springframework.web.multipart.MultipartFile;
 
 /**
- * 文档服务：上传（校验 → 写 OSS → 写元数据 → 异步触发解析）+ 文档/切块查询 + 手动重新解析。
+ * 文档服务：上传（校验 → 写 OSS → 写元数据 → 异步触发解析）+ 文档/切块查询 + 手动重新解析 + 删除。
+ *
+ * <p>语料变更（删除文档、触发重新解析）后调用 {@link AnswerCache#bumpVersion()} 使问答缓存失效；
+ * 缓存异常只告警，不影响文档操作结果。</p>
  */
 @Service
 public class DocumentService {
@@ -51,17 +58,30 @@ public class DocumentService {
     private final FileStorage fileStorage;
     private final DocumentProcessingService processingService;
     private final DataSize maxFileSize;
+    private final AnswerCache answerCache;
 
+    /** 兼容旧调用方/单测的 5 参构造器：不接缓存（NoOp），不失效问答缓存。 */
     public DocumentService(DocumentMapper documentMapper,
                            DocumentChunkMapper chunkMapper,
                            FileStorage fileStorage,
                            DocumentProcessingService processingService,
                            @Value("${spring.servlet.multipart.max-file-size:20MB}") DataSize maxFileSize) {
+        this(documentMapper, chunkMapper, fileStorage, processingService, maxFileSize, new NoOpAnswerCache());
+    }
+
+    @Autowired
+    public DocumentService(DocumentMapper documentMapper,
+                           DocumentChunkMapper chunkMapper,
+                           FileStorage fileStorage,
+                           DocumentProcessingService processingService,
+                           @Value("${spring.servlet.multipart.max-file-size:20MB}") DataSize maxFileSize,
+                           AnswerCache answerCache) {
         this.documentMapper = documentMapper;
         this.chunkMapper = chunkMapper;
         this.fileStorage = fileStorage;
         this.processingService = processingService;
         this.maxFileSize = maxFileSize;
+        this.answerCache = answerCache;
     }
 
     /**
@@ -177,7 +197,35 @@ public class DocumentService {
                     "当前状态为 " + status + "，只有 UPLOADED/FAILED 可以重新解析");
         }
         processingService.parseAsync(id);
+        // 重新解析会重建切块/向量，语料已进入变更流程：立即递增缓存版本，旧答案不再命中
+        bumpCacheVersion("重新解析 id=" + id);
         return getDocument(id);
+    }
+
+    /**
+     * 删除文档：删切块 → 删文档行 → 删存储文件（失败只告警）→ 失效问答缓存。
+     *
+     * <p>切块显式删除：V1 迁移的外键虽带 {@code ON DELETE CASCADE}，这里不依赖数据库级联，
+     * 便于测试/更换数据库时行为一致。删除与「正在进行的异步解析」并发时：异步任务后续的
+     * 切块写入可能因外键约束失败、状态更新影响 0 行（均不报错），失败信息只落在日志里，
+     * 不会把已删除的文档写回。</p>
+     *
+     * @param id 文档 ID
+     * @throws BusinessException 文档不存在时返回 404
+     */
+    @Transactional
+    public void deleteDocument(Long id) {
+        DocumentEntity document = requireDocument(id);
+        // ① 删切块（不依赖外键级联）
+        chunkMapper.delete(Wrappers.<DocumentChunkEntity>lambdaQuery()
+                .eq(DocumentChunkEntity::getDocumentId, id));
+        // ② 删文档元数据
+        documentMapper.deleteById(id);
+        // ③ 删存储文件：失败只记录 warn，不影响数据库删除结果
+        deleteQuietly(document.getStorageKey());
+        // ④ 语料已变化，旧缓存答案全部失效
+        bumpCacheVersion("删除文档 id=" + id);
+        log.info("文档删除成功 id={}, name={}", id, document.getOriginalName());
     }
 
     /**
@@ -266,6 +314,18 @@ public class DocumentService {
             fileStorage.delete(key);
         } catch (RuntimeException e) {
             log.warn("清理 OSS 对象失败 key={}", key, e);
+        }
+    }
+
+    /**
+     * 递增问答缓存版本；缓存未启用/Redis 不可用时只记日志，不影响主流程。
+     */
+    private void bumpCacheVersion(String reason) {
+        try {
+            answerCache.bumpVersion();
+            log.info("语料变更，已递增问答缓存版本（{}）", reason);
+        } catch (RuntimeException e) {
+            log.warn("递增问答缓存版本失败（{}），已忽略", reason, e);
         }
     }
 
