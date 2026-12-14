@@ -26,6 +26,13 @@ function jsonOptions(payload) {
   }
 }
 
+// 问答请求体：conversationId 仅当非空时携带，兼容旧后端与首次提问。
+function chatPayload(question, topK, conversationId) {
+  const payload = { question, topK }
+  if (conversationId) payload.conversationId = conversationId
+  return payload
+}
+
 export const api = {
   listDocuments: () => request('/api/documents'),
   summary: () => request('/api/documents/summary'),
@@ -38,20 +45,26 @@ export const api = {
     return request('/api/documents', { method: 'POST', body: form })
   },
   search: (query, topK = 5, candidates = 20) => request('/api/search', jsonOptions({ query, topK, candidates })),
-  chat: (question, topK = 5) => request('/api/chat', jsonOptions({ question, topK })),
+  chat: (question, topK = 5, conversationId) =>
+    request('/api/chat', jsonOptions(chatPayload(question, topK, conversationId))),
+  // 轻量 Agent 模式：非流式，一次性返回答案、引用与工具调用步骤。
+  agentChat: (question, topK = 5) => request('/api/agent/chat', jsonOptions({ question, topK })),
+  // 读取历史会话（不存在时后端返回 404，由调用方决定是否静默清理）。
+  getConversation: (id) => request('/api/conversations/' + encodeURIComponent(id)),
   evaluation: () => request('/api/evaluation/report'),
   health: () => request('/health'),
 }
 
 /**
  * SSE 流式问答：POST /api/chat/stream，逐事件回调。
- * 事件协议：meta{refused,citations} → token{delta}（多次）→ done{answer,refused,citations,latencyMs}；
+ * 事件协议：meta{refused,citations,conversationId,rewrittenQuery,cached} → token{delta}（多次）
+ * → done{answer,refused,citations,latencyMs,conversationId,rewrittenQuery,cached}；
  * 出错时服务端发 error{message}。
  */
-export async function chatStream(question, { topK = 5, onMeta, onToken, onDone, onError } = {}) {
+export async function chatStream(question, { topK = 5, conversationId, onMeta, onToken, onDone, onError } = {}) {
   let response
   try {
-    response = await fetch('/api/chat/stream', jsonOptions({ question, topK }))
+    response = await fetch('/api/chat/stream', jsonOptions(chatPayload(question, topK, conversationId)))
   } catch (e) {
     onError?.(new Error(`连接失败：${e.message}`))
     return

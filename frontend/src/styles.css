@@ -881,6 +881,316 @@ table.data tbody tr:last-child td {
   background: var(--primary-soft);
 }
 
+/* ---- 多轮会话 / Agent 模式 ---- */
+.chat-toolbar {
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--border);
+  background: #fff;
+  flex-shrink: 0;
+}
+
+.chat-mode-switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 9px;
+  background: #f1f5f9;
+}
+
+.mode-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  border-radius: 7px;
+  padding: 5px 11px;
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+  transition: background 0.15s, color 0.15s, box-shadow 0.15s;
+}
+
+.mode-btn:hover:not(:disabled):not(.active) {
+  color: var(--text);
+}
+
+.mode-btn.active {
+  background: #fff;
+  color: var(--primary);
+  box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08);
+}
+
+.conv-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11.5px;
+  color: var(--text-faint);
+  white-space: nowrap;
+}
+
+.conv-hint::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--success);
+}
+
+.msg-body {
+  min-width: 0;
+}
+
+.rewrite-hint {
+  margin: 0 0 6px;
+  font-size: 11.5px;
+  line-height: 1.6;
+  color: var(--text-muted);
+  word-break: break-word;
+}
+
+.rewrite-hint .rewrite-label {
+  color: var(--text-faint);
+  margin-right: 3px;
+}
+
+.cite-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 7px;
+}
+
+.cite-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 100%;
+  padding: 3px 9px 3px 4px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: #fff;
+  color: var(--text-muted);
+  font-size: 11.5px;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.cite-chip:hover,
+.cite-chip.active {
+  border-color: var(--primary);
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.cite-chip .cite-num {
+  padding: 0 5px;
+  font-size: 10.5px;
+}
+
+.cite-chip-doc {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text);
+  font-weight: 550;
+}
+
+.cite-chip-head {
+  max-width: 150px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-faint);
+}
+
+.mode-tag,
+.cache-tag {
+  display: inline-flex;
+  align-items: center;
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 11px;
+  font-weight: 550;
+}
+
+.mode-tag {
+  background: var(--primary-soft);
+  color: var(--primary);
+}
+
+.cache-tag {
+  background: var(--success-soft);
+  color: var(--success);
+}
+
+/* Agent 工具调用步骤时间线 */
+.agent-steps {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: #fcfdff;
+}
+
+.agent-steps-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 9px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.agent-steps-title .hint {
+  font-size: 11px;
+  font-weight: 400;
+  color: var(--text-faint);
+}
+
+.agent-step {
+  position: relative;
+  padding: 0 0 12px 26px;
+}
+
+.agent-step:last-child {
+  padding-bottom: 0;
+}
+
+.agent-step::before {
+  content: '';
+  position: absolute;
+  left: 9px;
+  top: 22px;
+  bottom: -2px;
+  width: 1px;
+  background: var(--border);
+}
+
+.agent-step:last-child::before {
+  display: none;
+}
+
+.agent-step-no {
+  position: absolute;
+  left: 0;
+  top: 1px;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 4px;
+  border: 1px solid #dbe3ff;
+  border-radius: 999px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 10.5px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.agent-step-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 21px;
+  margin-bottom: 4px;
+}
+
+.agent-step-tool {
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--primary-soft);
+  color: var(--primary);
+  font-size: 11.5px;
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.agent-step-toggle {
+  margin-left: auto;
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+
+.agent-step-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 3px;
+}
+
+.agent-step-label {
+  flex-shrink: 0;
+  margin-top: 1px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: #f1f5f9;
+  color: var(--text-faint);
+  font-size: 11px;
+  line-height: 1.6;
+}
+
+.agent-step-value {
+  flex: 1;
+  min-width: 0;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+  font-size: 11.5px;
+  line-height: 1.65;
+  color: #4b5563;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.agent-step-value.collapsed {
+  max-height: 38px;
+  overflow: hidden;
+}
+
+/* 右侧引用来源：历史引用提示与可点击卡片 */
+.cite-context {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 10px 14px 0;
+  padding: 6px 9px;
+  border-radius: 8px;
+  background: var(--primary-soft);
+  color: #4338ca;
+  font-size: 11.5px;
+}
+
+.cite-context .btn-link {
+  font-size: 11.5px;
+  flex-shrink: 0;
+}
+
+.cite-card.clickable {
+  cursor: pointer;
+  transition: border-color 0.15s, box-shadow 0.15s;
+}
+
+.cite-card.clickable:hover {
+  border-color: #c7d2fe;
+}
+
+.cite-head .cite-doc {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cite-open {
+  margin-left: auto;
+  flex-shrink: 0;
+  font-size: 10.5px;
+  color: var(--primary);
+}
+
 /* ---------------- 评测页 ---------------- */
 .metric-grid {
   display: grid;
